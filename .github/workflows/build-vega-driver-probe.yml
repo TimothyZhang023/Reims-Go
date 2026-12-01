@@ -1,0 +1,48 @@
+name: Build Vega Vulkan Driver Probe
+on:
+  push:
+    branches: [fix/vega-issue181-driver-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-vulkan-headers
+            mingw-w64-clang-x86_64-vulkan-loader
+            mingw-w64-clang-x86_64-glslang
+            mingw-w64-clang-x86_64-spirv-tools
+      - name: Compile executable and validate shader variants
+        run: |
+          set -euo pipefail
+          cd tools/vega-driver-probe
+          mkdir -p dist
+          clang -std=c11 -O2 -Wall -Wextra probe.c -o dist/reims-vgpu-driver-probe.exe -lvulkan-1
+          compiler="$(command -v glslangValidator || command -v glslang)"
+          names=(descriptor-u32 bda-u32 bda-u16-typed bda-u16-u64 bda-u16-word bda-u8-typed bda-u8-word)
+          for i in "${!names[@]}"; do
+            "$compiler" -V --target-env vulkan1.2 -DMODE="$i" -S comp probe.comp -o "dist/${names[$i]}.spv"
+            spirv-val --target-env vulkan1.2 "dist/${names[$i]}.spv"
+            spirv-dis "dist/${names[$i]}.spv" -o "dist/${names[$i]}.spvasm"
+          done
+          cp run-probes.ps1 README.md probe.c probe.comp dist/
+          printf '%s\n' "$GITHUB_SHA" > dist/source-commit.txt
+          (cd dist && sha256sum *.exe *.spv > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reims-vgpu-driver-probe-win-x64
+          path: tools/vega-driver-probe/dist
+          if-no-files-found: error
+          retention-days: 30

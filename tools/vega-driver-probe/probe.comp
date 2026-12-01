@@ -1,0 +1,52 @@
+#version 460
+// MODE: 0 descriptor, 1 BDA u32, 2 typed u16, 3 u64 -> u16,
+//       4 u16 via word, 5 typed u8, 6 u8 via word.
+#if MODE != 0
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#endif
+#if MODE == 2 || MODE == 3
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#endif
+#if MODE == 5
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+#endif
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) writeonly buffer Out { uint data[]; } output_data;
+#if MODE == 0
+layout(set=0,binding=1,std430) readonly buffer In { uint data[]; } input_data;
+#elif MODE == 2 || MODE == 3
+layout(buffer_reference,std430,buffer_reference_align=2) readonly buffer In16 { uint16_t data[]; };
+#if MODE == 2
+layout(push_constant,std430) uniform Push { In16 ptr; } pc;
+#else
+layout(push_constant,std430) uniform Push { uint64_t address; } pc;
+#endif
+#elif MODE == 5
+layout(buffer_reference,std430,buffer_reference_align=1) readonly buffer In8 { uint8_t data[]; };
+layout(push_constant,std430) uniform Push { In8 ptr; } pc;
+#else
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer In32 { uint data[]; };
+layout(push_constant,std430) uniform Push { In32 ptr; } pc;
+#endif
+void main() {
+    uint i=gl_GlobalInvocationID.x;
+#if MODE == 0
+    uint v=input_data.data[i];
+#elif MODE == 1
+    uint v=pc.ptr.data[i];
+#elif MODE == 2
+    uint v=uint(pc.ptr.data[i]);
+#elif MODE == 3
+    uint v=uint(In16(pc.address).data[i]);
+#elif MODE == 4
+    uint v=(pc.ptr.data[i>>1] >> ((i & 1u)*16u)) & 65535u;
+#elif MODE == 5
+    uint v=uint(pc.ptr.data[i]);
+#else
+    uint v=(pc.ptr.data[i>>2] >> ((i & 3u)*8u)) & 255u;
+#endif
+    output_data.data[i]=v;
+}
