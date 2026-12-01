@@ -1,0 +1,112 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -1704,8 +1704,22 @@
+     access: PagesAccess,
+     then: impl FnOnce() + Send + 'static,
+ ) -> Option<(rt::Block, u64)> {
+-    let first = first.addr().to_u64();
+-    let page = device.facts().page_size.max(1);
++    import_pages_with_policy(device, sel, first, length, access, then, false)
++}
++
++/// For guest app page views on Vega, optionally use the existing copied-page
++/// fallback even where the driver advertises a working host-pointer import.
++fn import_pages_with_policy(
++    device: &RtObj<RtDevice>,
++    sel: &'static str,
++    first: HostPtr,
++    length: u64,
++    access: PagesAccess,
++    then: impl FnOnce() + Send + 'static,
++    force_copy: bool,
++) -> Option<(rt::Block, u64)> {
++    let first = first.addr().to_u64();
++    let page = device.facts().page_size.max(1);
+     let start = first - first % page;
+     let end = (first.checked_add(length)).and_then(|end| end.checked_next_multiple_of(page));
+     let at = NonNull::new(HostPtr::from_addr(start.to_usize()).as_ptr::<u8>());
+@@ -1726,9 +1740,14 @@
+             then();
+         }))))
+     };
+-    if access.read_only() {
+-        let why = "pages whose GPU writes are dropped";
+-        let made = copied(
++    let read_only = access.read_only();
++    if read_only || force_copy {
++        let why = if read_only {
++            "pages whose GPU writes are dropped"
++        } else {
++            "Issue #181 v4: use synchronized guest page copies on Windows Vega"
++        };
++        let made = copied(
+             device,
+             sel,
+             codes,
+@@ -1740,8 +1759,15 @@
+                 refused_uncopied(sel, uncopied);
+             },
+         )?;
+-        crate::answer::count_kind(IMPORTS_READ_ONLY);
+-        return Some(made_import(sel, codes, made, first - start, &noted));
++        if read_only {
++            crate::answer::count_kind(IMPORTS_READ_ONLY);
++        } else {
++            static VEGA_COPIED_SAID: AtomicBool = AtomicBool::new(false);
++            if !VEGA_COPIED_SAID.swap(true, Ordering::Relaxed) {
++                log::warn!(target: TARGET, "Issue #181 v4: synchronized writable guest page copies enabled");
++            }
++        }
++        return Some(made_import(sel, codes, made, first - start, &noted));
+     }
+     // Held from before the pages' mappings are asked about, so no fold maps them through dma-bufs
+     // before rt takes their pointer, nor while rt holds it.
+@@ -2526,8 +2552,12 @@
+     access: PagesAccess,
+     then: impl FnOnce() + Send + 'static,
+ ) -> Option<(rt::Block, u64, u64)> {
+-    let (block, offset) = import_pages(device, sel, first, length, access, then)?;
+-    let _fresh = super::copied::Fresh(block.id);
++    // import_known is the guest app pages path, not the raw scanout import.
++    // Keep the working boot/recovery scanout on its original allocation path.
++    let (block, offset) = import_pages_with_policy(
++        device, sel, first, length, access, then, device.windows_vega_igpu(),
++    )?;
++    let _fresh = super::copied::Fresh(block.id);
+     let Some(at) = device.known_blocks().know(block.clone()) else {
+         unaddressed(sel, block.id);
+         return None;
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -832,12 +832,23 @@
+             // compositor's) lie in its own memory rather than over the guest's pages. A platform
+             // of the per-shape form, where the pool is offered, tells the guest that every
+             // surface's GPU form is its device cache (`SURFACE_CACHE_EVERY`, [`cache_every`]).
+-            let pages_features = if decoder.surface_pages_available() {
+-                in_place
+-                    | u64::from(RGFX_FEATURE_SURFACE_CACHE)
+-                    | u64::from(RGFX_FEATURE_SURFACE_DEFERRED)
+-                    | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
+-                    | cache_every(P::SURFACE_SHAPES, pool_ledger.is_some())
++            // Keep the surface cache and the per-shape path, but ask the guest
++            // to wire its IOSurface pages up front on the affected Vega GPUs.
++            // Negotiate the existing non-deferred path, rather than changing
++            // a deferred block's semantics after the guest has taken the feature.
++            let deferred_features = if gpu_device.issue181_vega_compat() {
++                log::warn!(
++                    "Issue #181 v4: IOSurface deferred allocation disabled; use eager pages"
++                );
++                0
++            } else {
++                u64::from(RGFX_FEATURE_SURFACE_DEFERRED) | RGFX_FEATURE_SURFACE_DEFERRED_CARRY
++            };
++            let pages_features = if decoder.surface_pages_available() {
++                in_place
++                    | u64::from(RGFX_FEATURE_SURFACE_CACHE)
++                    | deferred_features
++                    | cache_every(P::SURFACE_SHAPES, pool_ledger.is_some())
+             } else {
+                 0
+             };
