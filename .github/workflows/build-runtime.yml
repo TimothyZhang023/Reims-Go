@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: build-runtime-vega-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   UPSTREAM_URL: https://github.com/steelbrain/reims-vgpu.git

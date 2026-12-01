@@ -8,7 +8,6 @@ reims-vgpu  reims-vgpu-win32-unicode-input.patch
 reims-vgpu  reims-vgpu-display-fixed-mode.patch
 reims-vgpu  reims-vgpu-issue181-vega.patch
 reims-vgpu  reims-vgpu-issue181-vega-v2.patch
-metal2vulkan metal2vulkan-issue181-vega-feedback-loop.patch
 reims-vgpu  reims-ctl-win32-random-bytes.patch
 reims-vgpu  reims-ctl-virtio-discard-iothread.patch
 reims-vgpu  reims-ctl-qcow2-l2-cache.patch
@@ -17,3 +16,4 @@ vendor/qemu qemu-whpx-win10-compat.patch
 vendor/qemu qemu-whpx-win10-startup-ipis.patch
 vendor/qemu qemu-whpx-nested-virt-nonfatal.patch
 vendor/qemu qemu-win32-coroutine-fiber-commit.patch
+metal2vulkan metal2vulkan-issue181-vega-feedback-loop.patch
