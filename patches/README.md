@@ -32,7 +32,10 @@
 | [`qemu-whpx-win10-startup-ipis.patch`](qemu-whpx-win10-startup-ipis.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 在 Win10 开启 `kernel-irqchip` 且多核启动时经 `WHvRequestInterrupt` 转发 INIT/SIPI，避免 XNU 从核卡死（依赖上一项） | 8/12 核冷启动通过；客体软重启待验证，待提 PR |
 | [`qemu-whpx-nested-virt-nonfatal.patch`](qemu-whpx-nested-virt-nonfatal.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 部分 Win11 宿主设置嵌套虚拟化属性返回 `0x80370302` 时改为警告并清零特性位，保留 `kernel-irqchip=on` 加速（依赖前两项） | 待编入 `alpha` 并在 Win11 真机验证后提 PR |
 | [`qemu-win32-coroutine-fiber-commit.patch`](qemu-win32-coroutine-fiber-commit.patch) | `vendor/qemu` (`util/coroutine-windows.c`) | 改用 `CreateFiberEx(64 KiB, 1 MiB, ...)` 将协程初始提交降至 1/16，并判空与检查 `IsThreadAFiber()`，避免高并发 I/O 时 `SwitchToFiber(NULL)` 崩溃 | `git apply --check` 通过；待编入 `alpha` 真机验证后提 PR |
+| [`reims-vgpu-issue181-vega-v6-cache.patch`](reims-vgpu-issue181-vega-v6-cache.patch) | reims-vgpu | v6 独立 shader cache | 实验性 |
 | [`metal2vulkan-issue181-vega-feedback-loop.patch`](metal2vulkan-issue181-vega-feedback-loop.patch) | `metal2vulkan` (`crates/metal2vulkan-runtime/src/floor.rs`) | Vega v3：过滤可选 attachment feedback loop 扩展，沿用既有 shadow-copy attachment reads 路径 | 实验性，待真机验证 |
+
+| [`metal2vulkan-issue181-vega-v6.patch`](metal2vulkan-issue181-vega-v6.patch) | metal2vulkan | translator 8/16-bit storage 降级，BDA 与 descriptor buffer leaf 使用 word 回退；真实 VkDevice 必需能力保留 | 实验性，待真机验证 |
 
 ---
 
@@ -45,6 +48,7 @@
 - **v1**：拒绝共享 D3D11 surface import，沿用 CPU copy；使用 ordinary shape images 而非 placed images，保留 per-shape cache 与 Metal/Vulkan 加速。
 - **v2**：BGRA8 plane 0 优先 storage shape，保留 guest usage 和 write tracking；同格式 BGRA8 present 经 Shared buffer 双段 GPU copy；QMP 限频读回探针仅记录像素统计。真机 `1002:1638` / Adrenalin 26.5.2 的读回显示 IOSurface 与 QMP 均为 `nonblack=0 unchanged=0`，Present 持续完成。
 - **v3**：在 Metal2Vulkan floor 过滤可选 `VK_EXT_attachment_feedback_loop_layout`，保留 `attachment_reads` 并选择已有 shadow-copy 实现。尚未证明它是黑屏根因。
+- **v6 独立实验**：从已通过构建的 v3 自动兼容版分叉，与 v4/v5 不累积；translator 8/16-bit storage 降级，BDA 与 descriptor buffer leaf 使用 word 回退；真实 VkDevice 必需能力保留。默认按 Windows Vega PCI ID 生效；独立缓存；尚未证明黑屏根因。
 - **构建**：先应用 Reims/QEMU/util 补丁，再 `cargo fetch --locked`，核实 Cargo git checkout 的 Metal2Vulkan commit 后应用独立补丁；pack-runtime 校验实际 diff，归档原始源树及补丁，并检查 QEMU 内存在 v3 marker。
 - **验收**：实际 Windows Vega 主机启动至 Tahoe 桌面、有正常图像且无 `ERROR_DEVICE_LOST`；未验证前不得宣称修复成功或发布 stable。
 - 上游问题：https://github.com/steelbrain/reims-vgpu/issues/181

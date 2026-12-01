@@ -1,0 +1,33 @@
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -1473,9 +1473,26 @@
+     // SAFETY: the caller's contract.
+     let described =
+         unsafe { DeviceDescription::query(instance, raw, ApiVersion::from_packed(floor::VERSION)) };
+-    described
+-        .and_then(|description| description.with_enabled(&floor::shader_enables(capabilities)))
+-        .map_err(Error::translation)
++    // Keep the device's required storage features enabled, but restrict the
++    // translator's capability view so buffer leaves use existing word-based
++    // loads/extracts and atomic subword stores. This also covers descriptor
++    // buffer leaves; no pointer casts or memory races are introduced here.
++    let mut enabled = floor::shader_enables(capabilities);
++    if cfg!(windows) {
++        // SAFETY: the caller guarantees this physical device belongs to instance.
++        let props = unsafe { instance.get_physical_device_properties(raw) };
++        if props.vendor_id == 0x1002
++            && matches!(props.device_id, 0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7)
++        {
++            use metal2vulkan::device::VkFeature;
++            enabled.features.remove(&VkFeature::StorageBuffer8BitAccess);
++            enabled.features.remove(&VkFeature::StorageBuffer16BitAccess);
++            eprintln!("Issue #181 v6: translator narrow buffer storage disabled; word fallback");
++        }
++    }
++    described
++        .and_then(|description| description.with_enabled(&enabled))
++        .map_err(Error::translation)
+ }
+ 
+ /// The features device creation enables: the floor's of `capabilities`, and each of `asked` the
