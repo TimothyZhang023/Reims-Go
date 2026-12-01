@@ -1,0 +1,73 @@
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -272,7 +272,9 @@
+     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
+     /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
+     /// with the image in the feedback layout.
+-    pub(crate) feedback_loop: bool,
++    pub(crate) feedback_loop: bool,
++    /// Windows Vega compatibility: prefer copied optimal images over aliases.
++    pub(crate) vega_copy_texture: bool,
+     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
+     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
+     pub(crate) fault: Option<ash::ext::device_fault::Device>,
+@@ -544,7 +546,21 @@
+         let instance = physical.instance().clone();
+         let vk_instance = instance.vk();
+         let raw = physical.raw();
+-        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        let vega_copy_texture = if cfg!(windows) {
++            // SAFETY: the live instance enumerated the physical device.
++            let properties = unsafe { vk_instance.get_physical_device_properties(raw) };
++            properties.vendor_id == 0x1002
++                && matches!(
++                    properties.device_id,
++                    0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
++                )
++        } else {
++            false
++        };
++        if vega_copy_texture {
++            eprintln!("Issue #181 v9: buffer-backed textures use optimal image copy fallback");
++        }
+         // Under `m2v_shared_view`, a device the test gives no view of its own reads its memory
+         // types through the refused device's (docs/VALIDATION.md).
+         #[cfg(all(test, m2v_shared_view, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -859,7 +875,8 @@
+             counters,
+             ticks,
+             calibrated,
+-            feedback_loop: capabilities.feedback_loop,
++            feedback_loop: capabilities.feedback_loop,
++            vega_copy_texture,
+             fault,
+             indirect,
+             attachment_reads: capabilities.attachment_reads,
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2232,11 +2232,17 @@
+             len: buffer.length(),
+         }));
+     }
+-    // The copy's offset in the bytes shaders reach is a whole number of texels.
+-    if !(buffer.device_range().1 + offset).is_multiple_of(texel) {
+-        return Err(gap());
+-    }
+-    let (block, copy) = buffer.held();
++    // The copy's offset in the bytes shaders reach is a whole number of texels.
++    if !(buffer.device_range().1 + offset).is_multiple_of(texel) {
++        return Err(gap());
++    }
++    // Use the existing optimal-image copy-in/copy-back path for validated
++    // texture-over-buffer layouts. No reinterpretation of the pixel format,
++    // row pitch or guest-visible usage. Count as the existing linear fallback.
++    if core.vega_copy_texture {
++        return Ok(Err(OverCause::Linear));
++    }
++    let (block, copy) = buffer.held();
+     // An image bound in imported memory is made for the import's handle
+     // (VUID-vkBindImageMemory-memory-02989), so in the undefined layout
+     // (VUID-VkImageCreateInfo-pNext-01443), whose move keeps no bytes. Over a dma-buf's one

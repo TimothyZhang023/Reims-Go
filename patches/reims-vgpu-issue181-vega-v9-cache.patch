@@ -1,0 +1,22 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1343,7 +1343,17 @@
+     // lost device's fault is placed (`super::fault`).
+     let allocations = Arc::new(super::fault::Allocations::default());
+     options.block_mappings = Some(Arc::clone(&allocations) as Arc<dyn rt::BlockMappings>);
+-    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
++    let vega_cache = if cfg!(windows) {
++        // SAFETY: the live instance enumerated the selected physical device.
++        let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
++        properties.vendor_id == 0x1002
++            && matches!(properties.device_id, 0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7)
++    } else {
++        false
++    };
++    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| {
++        if vega_cache { dir.join(format!("{CACHE}-vega9")) } else { dir.join(CACHE) }
++    });
+     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
+     let device = rt::Device::new(physical, options)?;
+     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
