@@ -1,93 +1,25 @@
 name: Build Portable Runtime (Alpha)
 
-# Daily: build the newest steelbrain/reims-vgpu commit with the patch queue
-# (patches/series.txt) and publish it as a GitHub prerelease = the alpha
-# channel (portable-runtime-spec.md section 6). Never publishes stable:
-# promotion needs a real-host smoke test and a person (AGENTS.md rule 6).
+# Experimental Vega build only. No scheduled builds, releases, or issue creation.
+# Pin to the upstream revision in Reims-Go runtime-3731afd-p3.
 on:
-  schedule:
-    - cron: "23 3 * * *" # 03:23 UTC daily; skipped when upstream has not moved
+  push:
+    branches:
+      - fix/vega-issue181
   workflow_dispatch:
-    inputs:
-      upstream_commit:
-        description: "steelbrain/reims-vgpu commit (empty = upstream default branch HEAD)"
-        required: false
-        default: ""
-      publish:
-        description: "Publish as an alpha prerelease (never stable)"
-        type: boolean
-        default: true
-      rebuild:
-        description: "Build a new patch revision (runtime-<commit>-pN) even if this upstream commit is already released"
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 concurrency:
-  group: build-runtime
+  group: build-runtime-vega-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   UPSTREAM_URL: https://github.com/steelbrain/reims-vgpu.git
-  KEEP_ALPHAS: "7" # unpromoted alpha prereleases kept; older ones are deleted
 
 jobs:
-  resolve:
-    runs-on: ubuntu-latest
-    outputs:
-      commit: ${{ steps.r.outputs.commit }}
-      skip: ${{ steps.r.outputs.skip }}
-      suffix: ${{ steps.r.outputs.suffix }}
-    steps:
-      - id: r
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          WANT: ${{ inputs.upstream_commit }}
-          REBUILD: ${{ inputs.rebuild }}
-        run: |
-          set -euo pipefail
-          git clone -q --filter=blob:none --no-checkout "$UPSTREAM_URL" up
-          commit="$(git -C up rev-parse --verify "${WANT:-HEAD}^{commit}")"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          # Already published (alpha or stable) under any short-hash length or -pN revision?
-          max_rev=0
-          for tag in $(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName -q '.[].tagName' | grep '^runtime-' || true); do
-            rest="${tag#runtime-}"
-            base="${rest%%-p*}"
-            case "$commit" in
-              "$base"*)
-                rev=1
-                if [ "$rest" != "$base" ]; then
-                  num="${rest#"$base"-p}"
-                  case "$num" in
-                    ''|*[!0-9]*) ;;
-                    *) rev="$num" ;;
-                  esac
-                fi
-                if [ "$rev" -gt "$max_rev" ]; then max_rev="$rev"; fi
-                echo "Upstream $commit is already released as $tag (rev $rev)"
-                ;;
-            esac
-          done
-          skip=false
-          suffix=""
-          if [ "$max_rev" -gt 0 ]; then
-            if [ "$REBUILD" = "true" ]; then
-              suffix="-p$((max_rev + 1))"
-              echo "Rebuild requested: will publish with suffix $suffix"
-            else
-              skip=true
-            fi
-          fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
-          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: resolve
-    if: needs.resolve.outputs.skip != 'true'
     runs-on: windows-latest
     timeout-minutes: 150
     outputs:
@@ -127,7 +59,7 @@ jobs:
           git config --global core.autocrlf false
           git clone -q $env:UPSTREAM_URL $work
           if ($LASTEXITCODE) { throw 'clone failed' }
-          git -C $work checkout -q '${{ needs.resolve.outputs.commit }}'
+          git -C $work checkout -q '3731afd9b13416a24f74ec27a90b3913aef2dcc0'
           if ($LASTEXITCODE) { throw 'checkout failed' }
           git -C $work submodule update --init --depth 1 vendor/qemu
           if ($LASTEXITCODE) { git -C $work submodule update --init vendor/qemu }
@@ -143,7 +75,7 @@ jobs:
           git -C $utilRepo checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { throw 'reims-util checkout failed' }
           $short = (git -C $work rev-parse --short=7 HEAD).Trim()
-          $releaseId = "$short${{ needs.resolve.outputs.suffix }}"
+          $releaseId = "$short-vega1"
           "short=$short" >> $env:GITHUB_OUTPUT
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
 
@@ -226,85 +158,4 @@ jobs:
           path: |
             ${{ runner.temp }}/releases/reims-runtime-*.tar.zst
             ${{ runner.temp }}/releases/SHA256SUMS.txt
-          retention-days: 14
-
-      - name: Publish alpha prerelease (never stable)
-        if: github.event_name == 'schedule' || inputs.publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MERGED: ${{ steps.patches.outputs.merged }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $c = $env:RELEASE_ID
-          $short = $env:SHORT_COMMIT
-          $dir = Join-Path $env:RUNNER_TEMP 'releases'
-          $assets = @("reims-runtime-win-x64-$c.tar.zst", "reims-runtime-src-$c.tar.zst", "reims-runtime-msys2-src-$c.tar.zst", "reims-runtime-symbols-$c.tar.zst", 'SHA256SUMS.txt') |
-            ForEach-Object { Join-Path $dir $_ }
-          $applied = if ($env:APPLIED_PATCHES) { ($env:APPLIED_PATCHES -split ',' | ForEach-Object { "- ``$_``" }) -join "`n" } else { '- (none)' }
-          $merged = if ($env:MERGED) { "`n`nAlready upstream, skipped (retire from patches/): $env:MERGED" } else { '' }
-          $notes = @"
-          **Alpha** runtime (``$c``), built automatically from upstream [steelbrain/reims-vgpu@$short](https://github.com/steelbrain/reims-vgpu/commit/${{ needs.resolve.outputs.commit }}).
-
-          Not smoke-tested on a real host. It becomes stable only after ``scripts/smoke-runtime.ps1`` passes on a real Windows host and a person approves (portable-runtime-spec.md section 6).
-
-          Local patches applied (sources and patches are in the attached source packages):
-          $applied$merged
-
-          The optional ``reims-runtime-symbols-$c.tar.zst`` contains matching debug files for crash analysis.
-
-          Build: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID
-          "@
-          gh release create "runtime-$c" @assets --prerelease --title "Portable Runtime runtime-$c (alpha)" --notes $notes
-          if ($LASTEXITCODE) { throw "gh release create failed ($LASTEXITCODE)" }
-
-      - name: Prune old alpha prereleases
-        if: github.event_name == 'schedule' || inputs.publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: pwsh
-        run: |
-          # Only unpromoted runtime prereleases; stable releases are never touched.
-          $alphas = gh release list -R $env:GITHUB_REPOSITORY --limit 1000 --json tagName,isPrerelease,isDraft,createdAt | ConvertFrom-Json |
-            Where-Object { $_.tagName -like 'runtime-*' -and $_.isPrerelease -and -not $_.isDraft } |
-            Sort-Object createdAt -Descending
-          $alphas | Select-Object -Skip ([int]$env:KEEP_ALPHAS) | ForEach-Object {
-            Write-Host "Deleting old alpha $($_.tagName)"
-            gh release delete $_.tagName -R $env:GITHUB_REPOSITORY --yes --cleanup-tag
-          }
-
-  report:
-    needs: [resolve, build]
-    if: always() && needs.resolve.outputs.skip != 'true' && (failure() || needs.build.outputs.merged != '')
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RESULT: ${{ needs.build.result }}
-          COMMIT: ${{ needs.resolve.outputs.commit }}
-          CONFLICT: ${{ needs.build.outputs.conflict }}
-          MERGED: ${{ needs.build.outputs.merged }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          # One open issue per kind; later runs add a comment instead of a new issue.
-          file_issue() {
-            local title="$1" body="$2" n
-            n="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title -q ".[] | select(.title == \"$title\") | .number" | head -n1)"
-            if [ -n "$n" ]; then
-              gh issue comment "$n" -R "$GITHUB_REPOSITORY" --body "$body"
-            else
-              gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body"
-            fi
-          }
-          if [ "$RESULT" != "success" ]; then
-            if [ -n "$CONFLICT" ]; then
-              why="Patch \`$CONFLICT\` neither applies to upstream \`$COMMIT\` nor is already there. Per AGENTS.md rule 4 the patch was not edited; a person decides how to rebase or retire it."
-            else
-              why="The build, packaging or alpha gate failed for upstream \`$COMMIT\`; see the log."
-            fi
-            file_issue "Runtime alpha build failed" "$why"$'\n\n'"Run: $RUN_URL"$'\n\n'"No alpha was published."
-          fi
-          if [ -n "$MERGED" ]; then
-            file_issue "Patch queue: patches already upstream" "Upstream \`$COMMIT\` already contains: \`$MERGED\`. They were skipped. Record the merge commit in portable-runtime-spec.md section 5, then remove them from patches/ and patches/series.txt."$'\n\n'"Run: $RUN_URL"
-          fi
+          retention-days: 30
