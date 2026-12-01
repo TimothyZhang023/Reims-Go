@@ -1,0 +1,17 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
+@@ -202,7 +202,12 @@
+     Ok(HelperRun {
+         program,
+         args: vec![OsString::from(hex(&uuid))],
+-        envs: Vec::new(),
++        // Keep the stage helper on the parent's frozen profile even if the
++        // configuration file is edited while the VM is running.
++        envs: vec![(
++            OsString::from(metal2vulkan_runtime::vega_compat::HELPER_ENV),
++            OsString::from(format!("{:03x}", metal2vulkan_runtime::vega_compat::mask())),
++        )],
+         limits: Limits::of_host(),
+         seats: Seats::of_host(dir.join(LOCK)),
+         label: String::new(),

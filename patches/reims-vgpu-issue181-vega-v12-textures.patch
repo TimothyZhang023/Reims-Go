@@ -9,7 +9,7 @@ diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims
 +    fn identity_caps(&self) -> IdentityCaps;
 +    /// Whether the device needs the experimental Issue #181 Windows Vega workarounds.
 +    /// Other platforms retain their original behaviour.
-+    fn issue181_vega_compat(&self) -> bool {
++    fn issue181_vega_compat(&self, _flag: u32) -> bool {
 +        false
 +    }
      /// Whether the device makes render pipelines with the private state Apple's OpenGL renderer
@@ -29,8 +29,8 @@ diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-v
 +        identity_of(self)
 +    }
 +
-+    fn issue181_vega_compat(&self) -> bool {
-+        self.windows_vega_igpu()
++    fn issue181_vega_compat(&self, flag: u32) -> bool {
++        self.windows_vega_igpu() && metal2vulkan_runtime::vega_compat::mask() & flag != 0
 +    }
  
      /// Yes, as on the Vulkan platform: the graphics lane offers its pipelines' private state, and
@@ -68,7 +68,7 @@ diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/re
 +        // views of identical extent. Keep guest usage and write tracking unchanged.
 +        let vega_bgra = m.plane == 0
 +            && matches!(pixel_format, 80 | 81)
-+            && device.issue181_vega_compat();
++            && device.issue181_vega_compat(metal2vulkan_runtime::vega_compat::STORAGE_FIRST);
 +        if vega_bgra {
 +            static SAID: AtomicBool = AtomicBool::new(false);
 +            if !SAID.swap(true, Ordering::Relaxed) {
@@ -84,8 +84,8 @@ diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/re
              return unshaped(|c| c.views_refused += 1);
          };
 -        // The rt platform's boot diagnostics name the usage the guest declared of the view.
-+        if vega_bgra {
-+            log::debug!(
++        if vega_bgra && log::log_enabled!(target: "reims_vgpu::graphics::vega", log::Level::Trace) {
++            log::trace!(
 +                target: "reims_vgpu::graphics::vega",
 +                "Issue #181 v2: IOSurface {} object {:#x} block {:#x} shape {} format {} usage {:#x}",
 +                m.iosurface_id, m.obj_id, block, reference.id(), pixel_format, d.usage
@@ -113,7 +113,7 @@ diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/grap
 +        if width > 0 && height > 0 {
 +            if surface.pixel_format() == texture.pixel_format()
 +                && BGRA8_FORMATS.contains(&surface.pixel_format())
-+                && self.device.issue181_vega_compat()
++                && self.device.issue181_vega_compat(metal2vulkan_runtime::vega_compat::STAGED_PRESENT)
 +                && self.vega_staged_present(
 +                    &command_buffer, surface, texture, PixelRect { x, y, width, height }
 +                ).is_some()
@@ -278,7 +278,7 @@ diff --git a/crates/reims-vgpu/src/graphics/read.rs b/crates/reims-vgpu/src/grap
 +        // Probe only on the QMP screenshot path, not on the window or GPU completion
 +        // thread. Limit thumbnail-triggered probes to one in eight reads.
 +        static PROBES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-+        let probe = draw.device.issue181_vega_compat()
++        let probe = draw.device.issue181_vega_compat(metal2vulkan_runtime::vega_compat::QMP_PROBE)
 +            && PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8 == 0;
 +        if probe && draw.scoped(|| draw.vega_probe_presented()).is_none() {
 +            log::warn!("Issue #181 v2 probe: IOSurface source unavailable or refused");

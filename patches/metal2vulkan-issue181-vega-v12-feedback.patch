@@ -21,7 +21,7 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +                properties.device_id,
 +                0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
 +            );
-+        if legacy_vega {
++        if legacy_vega && crate::vega_compat::mask() & crate::vega_compat::SHADOW_READS != 0 {
 +            let before = queried.extensions.len();
 +            queried.extensions.retain(|name| {
 +                name.as_c_str() != ash::ext::attachment_feedback_loop_layout::NAME
@@ -30,7 +30,7 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +                static SAID: std::sync::atomic::AtomicBool =
 +                    std::sync::atomic::AtomicBool::new(false);
 +                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-+                    eprintln!("Issue #181 v3: attachment feedback loop disabled; use shadow copies");
++                    eprintln!("Issue #181 v12: attachment feedback loop disabled; use shadow copies");
 +                }
 +            }
 +        }

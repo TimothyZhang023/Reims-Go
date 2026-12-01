@@ -8,40 +8,31 @@ diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-run
 -    pub(crate) feedback_loop: bool,
 +    pub(crate) feedback_loop: bool,
 +    /// Request conservative pipeline compilation on affected Windows Vega APUs.
-+    pub(crate) vega_no_opt: bool,
++    pub(crate) vega_flags: u32,
      /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
      /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
      pub(crate) fault: Option<ash::ext::device_fault::Device>,
-@@ -544,7 +546,21 @@
+@@ -544,7 +546,12 @@
          let instance = physical.instance().clone();
          let vk_instance = instance.vk();
          let raw = physical.raw();
 -        let capabilities = physical.check().map_err(Error::BelowFloor)?;
 +        let capabilities = physical.check().map_err(Error::BelowFloor)?;
-+        let vega_no_opt = if cfg!(windows) {
++        let vega_flags = if cfg!(windows) {
 +            // SAFETY: the live instance enumerated the physical device.
 +            let properties = unsafe { vk_instance.get_physical_device_properties(raw) };
-+            properties.vendor_id == 0x1002
-+                && matches!(
-+                    properties.device_id,
-+                    0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
-+                )
-+        } else {
-+            false
-+        };
-+        if vega_no_opt {
-+            eprintln!("Issue #181 v7: request Vulkan pipeline DISABLE_OPTIMIZATION");
-+        }
++            crate::vega_compat::for_gpu(properties.vendor_id, properties.device_id)
++        } else { 0 };
          // Under `m2v_shared_view`, a device the test gives no view of its own reads its memory
          // types through the refused device's (docs/VALIDATION.md).
          #[cfg(all(test, m2v_shared_view, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -859,7 +875,8 @@
+@@ -859,7 +866,8 @@
              counters,
              ticks,
              calibrated,
 -            feedback_loop: capabilities.feedback_loop,
 +            feedback_loop: capabilities.feedback_loop,
-+            vega_no_opt,
++            vega_flags,
              fault,
              indirect,
              attachment_reads: capabilities.attachment_reads,
@@ -54,7 +45,7 @@ diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-run
          let mut info = vk::GraphicsPipelineCreateInfo::default()
 -            .flags(self.flags)
 -            .push_next(&mut rendering)
-+            .flags(self.flags | if core.vega_no_opt {
++            .flags(self.flags | if core.vega_flags & crate::vega_compat::GRAPHICS_NOOPT != 0 {
 +                vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
 +            } else {
 +                vk::PipelineCreateFlags::empty()
@@ -73,7 +64,7 @@ diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-r
 -                    .flags(flags)
 -                    .stage(stage)
 -                    .layout(core.layout);
-+                    .flags(flags | if core.vega_no_opt {
++                    .flags(flags | if core.vega_flags & crate::vega_compat::COMPUTE_NOOPT != 0 {
 +                        vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
 +                    } else {
 +                        vk::PipelineCreateFlags::empty()
@@ -94,7 +85,7 @@ diff --git a/crates/metal2vulkan-runtime/src/stage.rs b/crates/metal2vulkan-runt
 -        .stage(stage)
 -        .layout(core.layout);
 +    let mut info = vk::ComputePipelineCreateInfo::default()
-+        .flags(if core.vega_no_opt {
++        .flags(if core.vega_flags & crate::vega_compat::COMPUTE_NOOPT != 0 {
 +            vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
 +        } else {
 +            vk::PipelineCreateFlags::empty()
@@ -115,7 +106,7 @@ diff --git a/crates/metal2vulkan-runtime/src/own.rs b/crates/metal2vulkan-runtim
 -            .stage(stage)
 -            .layout(core.layout);
 +        let info = vk::ComputePipelineCreateInfo::default()
-+            .flags(if core.vega_no_opt {
++            .flags(if core.vega_flags & crate::vega_compat::OWN_NOOPT != 0 {
 +                vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
 +            } else {
 +                vk::PipelineCreateFlags::empty()

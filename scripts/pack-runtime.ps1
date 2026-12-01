@@ -285,10 +285,10 @@ if ($otherCtl.Count -or $otherQemu.Count -or $otherUtil.Count -or $otherMetal.Co
 }
 if ($byTarget.Contains('metal2vulkan')) {
     $exeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($qemuExe))
-    if (-not $exeText.Contains('Issue #181 v3: attachment feedback loop disabled')) {
-        throw 'Vega v3 marker missing from linked QEMU; patched Metal2Vulkan was not built.'
+    if (-not $exeText.Contains('Issue #181 v12: active compatibility mask=0x') -or
+        -not $exeText.Contains('Issue #181 v12: attachment feedback loop disabled')) {
+        throw 'Vega v12 markers missing from linked QEMU.'
     }
-    if (-not $exeText.Contains('Issue #181 v7: request Vulkan pipeline DISABLE_OPTIMIZATION')) { throw 'Vega v7 marker missing from linked QEMU.' }
     Remove-Variable exeText
 }
 
@@ -314,6 +314,11 @@ if ($keyFiles.Count -ne 5 -or (Compare-Object $expectedKeyFiles $keyFiles)) {
     throw 'Binary stager did not return exactly the five expected executable paths'
 }
 
+if ($id -like '*-vega12') {
+    foreach ($file in 'vega12.conf','set-vega12.ps1','VEGA12.md') {
+        Copy-Item -LiteralPath (Join-Path $repoRoot "scripts/vega12/$file") -Destination "$bundleDir\qemu\bin\$file"
+    }
+}
 Copy-Item -LiteralPath (Join-Path $repoRoot 'NOTICE.md') -Destination "$bundleDir\NOTICE.md"
 foreach ($ps in $patchSpecs) { Copy-Item -LiteralPath (Join-Path $patchesDir $ps.Name) -Destination "$bundleDir\patches\" }
 Copy-Item -LiteralPath (Join-Path $patchesDir 'README.md') -Destination "$bundleDir\patches\README.md"

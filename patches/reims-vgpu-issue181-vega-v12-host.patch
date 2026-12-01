@@ -29,7 +29,7 @@ diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs b/crates/
 +    // Issue #181: external D3D11 images can hang the Windows Vega driver.
 +    // Refuse the import before creating it; the existing CPU-copy path stays in use.
 +    // Automatically apply the workaround only to the affected Vega APUs.
-+    if device.windows_vega_igpu() {
++    if device.windows_vega_igpu() && metal2vulkan_runtime::vega_compat::mask() & metal2vulkan_runtime::vega_compat::D3D11_FALLBACK != 0 {
 +        refused(planes, &"Issue #181 compatibility: D3D11 import disabled");
 +        return None;
 +    }
@@ -61,7 +61,7 @@ diff --git a/crates/reims-vgpu/src/platform/rt.rs b/crates/reims-vgpu/src/platfo
  
 +    fn use_placed_shape_images(&self, device: &<Self as Platform>::Device) -> bool {
 +        // Keep the per-shape cache, but use ordinary images on Windows Vega APUs.
-+        let disable_placed = device.windows_vega_igpu();
++        let disable_placed = device.windows_vega_igpu() && metal2vulkan_runtime::vega_compat::mask() & metal2vulkan_runtime::vega_compat::ORDINARY_SHAPES != 0;
 +        if disable_placed {
 +            log::warn!("Issue #181 compatibility: placed IOSurface shape images disabled");
 +        }
