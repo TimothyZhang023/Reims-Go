@@ -1,7 +1,7 @@
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1161,8 +1161,43 @@
+@@ -1161,8 +1161,35 @@
      instance: &ash::Instance,
      physical: vk::PhysicalDevice,
  ) -> Result<Capabilities, BelowFloor> {
@@ -21,15 +21,7 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +                properties.device_id,
 +                0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
 +            );
-+        let disable = match std::env::var("REIMS_VGPU_VEGA_DISABLE_FEEDBACK_LOOP")
-+            .ok()
-+            .as_deref()
-+        {
-+            Some("1") => true,
-+            Some("0") => false,
-+            _ => legacy_vega,
-+        };
-+        if disable {
++        if legacy_vega {
 +            let before = queried.extensions.len();
 +            queried.extensions.retain(|name| {
 +                name.as_c_str() != ash::ext::attachment_feedback_loop_layout::NAME

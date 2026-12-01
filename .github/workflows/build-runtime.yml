@@ -120,7 +120,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $pin = '0b0ac58eb0f69ed3b37007fbdf3b135a46f90699'
+          $pin = '89fb4207967f7a354d3ae96b9d5f09d3ba852ad4'
           $checkouts = Join-Path $env:CARGO_HOME 'git\checkouts'
           $trees = @(Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'metal2vulkan-*' |
             ForEach-Object { Join-Path $_.FullName $pin.Substring(0, 7) } |

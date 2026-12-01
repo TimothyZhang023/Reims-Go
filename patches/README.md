@@ -19,7 +19,7 @@
 
 | 补丁文件 | 目标仓库与路径 | 解决的问题 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| [`reims-vgpu-cargo-lock.patch`](reims-vgpu-cargo-lock.patch) | `reims-vgpu` (`Cargo.lock`) | 补齐 `metal2vulkan` 三个 crate 的 `source` 锁定信息，使源码包与实际 Cargo 构建逐字节一致 | 仅用于构建可复现；上游补齐 `Cargo.lock` 后删除 |
+| [`reims-vgpu-cargo-lock.patch`](reims-vgpu-cargo-lock.patch) | `reims-vgpu` (`Cargo.lock`) | 同步 Metal2Vulkan 到 `89fb420`，更新两个 Cargo.toml 依赖及三个 Cargo.lock source 锁定信息 | 仅用于构建可复现；上游补齐 `Cargo.lock` 后删除 |
 | [`reims-vgpu-win32-unicode-input.patch`](reims-vgpu-win32-unicode-input.patch) | `reims-vgpu` (`crates/reims-vgpu-window`) | 通过 `SDL_SetWindowsMessageHook` 在设置 `REIMS_GO_INPUT_URL`（仅限 `127.0.0.1`）时转发非物理按键的 `WM_CHAR`/`WM_UNICHAR`/`WM_IME_CHAR`，解决 Windows IME 与中文输入被吞 | 待编入 `alpha` 冒烟验证后提 PR |
 | [`reims-vgpu-display-fixed-mode.patch`](reims-vgpu-display-fixed-mode.patch) | `reims-vgpu` (`crates/reims-vgpu-window`, `crates/reims-vgpu`) | 新增 `REIMS_VGPU_WINDOW_FIXED_MODE=1` 将全屏/窗口物理尺寸与客体渲染分辨率解耦，按 `scale * (guest_w / drawable_w)` 推导有效 DPI，并在帧尺寸与目标区域不一致时自动走线性采样 GPU 着色器缩放（支持 4K 全屏 1.5× 超采样 `5120×2880` HiDPI） | `git apply --check` 在 `3731afd9` 通过；待编入 `alpha` 真机验证后提 PR |
 | [`reims-vgpu-issue181-vega.patch`](reims-vgpu-issue181-vega.patch) | `reims-vgpu` | Windows Vega APU (Issue #181)：D3D11 import 拒绝后沿用 CPU-copy 回退；独立关闭 placed shape image 分配的实验性黑屏规避 | Alpha 实验补丁，待 Windows Vega 真机验证 |
@@ -40,19 +40,14 @@
 
 ### Windows Vega APU（Issue #181）
 
-v3：v2 真机探针在 `1002:1638` / Adrenalin 26.5.2 上确认 IOSurface 与 QMP 均为 `nonblack=0 unchanged=0`，同时 Present 持续完成。新增 Metal2Vulkan floor quirk：Windows Vega APU 默认禁用 `VK_EXT_attachment_feedback_loop_layout`，保留 `attachment_reads`，走 runtime 自带 shadow-copy 实现。`REIMS_VGPU_VEGA_DISABLE_FEEDBACK_LOOP=0` 恢复原路径、`1` 强制禁用（仅 Windows）。所有 v1/v2 功能保持，便于单变量 A/B。尚未证实 feedback loop 是根因。
-
-构建：CI 先应用 Reims/QEMU/util 补丁，再 `cargo fetch --locked`，核实 Cargo git checkout 的 Metal2Vulkan commit 后应用独立补丁；pack-runtime 校验其实际 diff、归档原始源树及补丁，验证 QEMU 中存在 v3 marker。
-
-v2（保留 v1 两项开关）：`REIMS_VGPU_VEGA_BGRA_STORAGE` 控制 BGRA8/plane 0 优先 storage shape，`REIMS_VGPU_VEGA_STAGED_PRESENT` 控制同格式 BGRA8 的双段 GPU buffer copy，`REIMS_VGPU_VEGA_PROBE` 控制限频 QMP readback 探针（日志包含 source/output nonblack、unchanged、total，不保存图像）。在 Windows Vega APU 默认启用，`0` 可独立关闭，`1` 可显式开启。仍保留 GPU 加速，不提前确认事件；真实黑屏修复效果待实测。
-
-
-- 基线：`3731afd9b13416a24f74ec27a90b3913aef2dcc0`；仅 Windows 上 AMD Vega 核显 PCI ID `1002:15dd/15d8/1636/1638/164c/15e7` 默认启用两项规避；其他 GPU 默认保持原行为。
-- `REIMS_VGPU_DISABLE_D3D11_IMPORT=1` 拒绝共享 D3D11 surface import，沿用既有 CPU copy 回退；`=0` 恢复原路径。Issue #181 已报告该规避消除 device lost，但仍存在黑屏。
-- `REIMS_VGPU_DISABLE_PLACED_SHAPE_IMAGES=1` 实验性关闭 placed shape images，保留 per-shape cache 与 Metal/Vulkan 渲染；`=0` 恢复原分配策略。两项环境变量均可独立 A/B，未设置时按 PCI ID 自动判断。
-- 真机验收：启动至 Tahoe 桌面、有正常图像且无 `ERROR_DEVICE_LOST`；未验证前不得宣称已修复黑屏或发布 stable。
+- **基线**：reims-vgpu `3731afd9b13416a24f74ec27a90b3913aef2dcc0`（当前上游 master），Metal2Vulkan `89fb4207967f7a354d3ae96b9d5f09d3ba852ad4`（当前上游 master）。QEMU 与 reims-util 保持 reims-vgpu 固定版本。Metal2Vulkan 相比此前基线只修改事件测试。
+- **自动兼容模式**：Windows AMD Vega APU PCI ID `1002:15dd/15d8/1636/1638/164c/15e7` 自动启用全部规避。移除 v1～v3 自定义环境变量，其他平台与 GPU 不改变行为。
+- **v1**：拒绝共享 D3D11 surface import，沿用 CPU copy；使用 ordinary shape images 而非 placed images，保留 per-shape cache 与 Metal/Vulkan 加速。
+- **v2**：BGRA8 plane 0 优先 storage shape，保留 guest usage 和 write tracking；同格式 BGRA8 present 经 Shared buffer 双段 GPU copy；QMP 限频读回探针仅记录像素统计。真机 `1002:1638` / Adrenalin 26.5.2 的读回显示 IOSurface 与 QMP 均为 `nonblack=0 unchanged=0`，Present 持续完成。
+- **v3**：在 Metal2Vulkan floor 过滤可选 `VK_EXT_attachment_feedback_loop_layout`，保留 `attachment_reads` 并选择已有 shadow-copy 实现。尚未证明它是黑屏根因。
+- **构建**：先应用 Reims/QEMU/util 补丁，再 `cargo fetch --locked`，核实 Cargo git checkout 的 Metal2Vulkan commit 后应用独立补丁；pack-runtime 校验实际 diff，归档原始源树及补丁，并检查 QEMU 内存在 v3 marker。
+- **验收**：实际 Windows Vega 主机启动至 Tahoe 桌面、有正常图像且无 `ERROR_DEVICE_LOST`；未验证前不得宣称修复成功或发布 stable。
 - 上游问题：https://github.com/steelbrain/reims-vgpu/issues/181
-
 
 ### 1. `reims-vgpu-win32-unicode-input.patch`
 - **目标**：`steelbrain/reims-vgpu`（`crates/reims-vgpu-window`：`native/windows.rs`、`native/sdl_thread/ui.rs`）

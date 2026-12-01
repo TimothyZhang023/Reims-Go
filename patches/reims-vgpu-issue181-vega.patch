@@ -22,22 +22,14 @@ diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-v
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs b/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
-@@ -155,6 +155,21 @@
+@@ -155,6 +155,13 @@
      device: &RtObj<RtDevice>,
      planes: &[D3d11PlaneDesc<'_>],
  ) -> Option<ImportedSurface<RtPlatform>> {
 +    // Issue #181: external D3D11 images can hang the Windows Vega driver.
 +    // Refuse the import before creating it; the existing CPU-copy path stays in use.
-+    // Explicit 0/1 allows independent A/B testing without rebuilding the runtime.
-+    let disable_import = match std::env::var("REIMS_VGPU_DISABLE_D3D11_IMPORT")
-+        .ok()
-+        .as_deref()
-+    {
-+        Some("1") => true,
-+        Some("0") => false,
-+        _ => device.windows_vega_igpu(),
-+    };
-+    if disable_import {
++    // Automatically apply the workaround only to the affected Vega APUs.
++    if device.windows_vega_igpu() {
 +        refused(planes, &"Issue #181 compatibility: D3D11 import disabled");
 +        return None;
 +    }
@@ -63,24 +55,13 @@ diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.
 diff --git a/crates/reims-vgpu/src/platform/rt.rs b/crates/reims-vgpu/src/platform/rt.rs
 --- a/crates/reims-vgpu/src/platform/rt.rs
 +++ b/crates/reims-vgpu/src/platform/rt.rs
-@@ -20,6 +20,26 @@
+@@ -20,6 +20,15 @@
      /// ([`ApiPlatform::placed_shape_image`]).
      const PLACED_SHAPE_IMAGES: bool = true;
  
 +    fn use_placed_shape_images(&self, device: &<Self as Platform>::Device) -> bool {
-+        if !cfg!(windows) {
-+            return Self::PLACED_SHAPE_IMAGES;
-+        }
-+        // Experimental second workaround for Issue #181. Keep the per-shape cache,
-+        // but select ordinary images instead of placing them in Private blocks.
-+        let disable_placed = match std::env::var("REIMS_VGPU_DISABLE_PLACED_SHAPE_IMAGES")
-+            .ok()
-+            .as_deref()
-+        {
-+            Some("1") => true,
-+            Some("0") => false,
-+            _ => device.windows_vega_igpu(),
-+        };
++        // Keep the per-shape cache, but use ordinary images on Windows Vega APUs.
++        let disable_placed = device.windows_vega_igpu();
 +        if disable_placed {
 +            log::warn!("Issue #181 compatibility: placed IOSurface shape images disabled");
 +        }
