@@ -1,0 +1,474 @@
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -35,7 +35,303 @@
+ mod fault;
+ mod fence;
+ mod fill;
+-pub mod floor;
++pub mod floor;
++/// Temporary Reims-Go Issue #181 downstream ablation controls.
++pub mod vega_compat {
++    use std::sync::OnceLock;
++    use sha2::{Digest, Sha256};
++
++    /// Which graphics pipelines request conservative compilation.
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub enum Graphics {
++        /// v12 working baseline: every graphics pipeline.
++        All,
++        /// Upstream optimization.
++        Off,
++        /// A physical pointer or integer-to-pointer conversion in any stage.
++        Bda,
++        /// A physical pointer or conversion in the vertex module.
++        VertexBda,
++        /// A physical pointer or conversion in the fragment module.
++        FragmentBda,
++        /// An explicit NonUniform decoration.
++        NonUniform,
++        /// An image sample/fetch/read/write/query instruction.
++        Image,
++        /// One exact content digest, for local diagnostic reduction only.
++        Digest([u8; 32]),
++    }
++
++    /// Which IOSurface shapes avoid the explicit heap-image path.
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub enum Shapes {
++        /// v12 working baseline.
++        All,
++        /// Upstream placed images.
++        Off,
++        /// Shapes of at least 524288 pixels.
++        Large,
++        /// Four-byte texel, plane zero shapes.
++        Color4,
++        /// Non-storage shapes.
++        Plain,
++        /// Storage shapes.
++        Storage,
++        /// Keep the explicit heap binding but initialize its fresh image.
++        HeapClear,
++    }
++
++    /// The same-format present transfer experiment.
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub enum Present {
++        /// v12 working baseline: two blit encoders and a shared buffer.
++        All,
++        /// Upstream image copy.
++        Off,
++        /// Same two transfers in one blit encoder.
++        Single,
++        /// Stage the first 12 eligible copies after a size change only.
++        Resize,
++        /// Force the existing sampled display render pass instead of image copy.
++        Shader,
++    }
++
++    /// Frozen process configuration. Other GPU families ignore it.
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub struct Config {
++        /// Graphics compiler policy.
++        pub graphics: Graphics,
++        /// Shape allocation policy.
++        pub shapes: Shapes,
++        /// Display transfer policy.
++        pub present: Present,
++        /// Log compiled content and bounded shape/resize decisions.
++        pub trace: bool,
++    }
++
++    /// The exact three enabled workarounds of the reported working v12 profile (0x02a).
++    pub const DEFAULT: Config = Config {
++        graphics: Graphics::All,
++        shapes: Shapes::All,
++        present: Present::All,
++        trace: false,
++    };
++
++    /// The same Windows Vega APU PCI family used in v12.
++    pub fn target(vendor: u32, device: u32) -> bool {
++        cfg!(windows) && vendor == 0x1002
++            && matches!(device, 0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7)
++    }
++
++    fn hex(bytes: &[u8]) -> String {
++        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
++    }
++
++    fn digest_of(value: &str) -> Option<[u8; 32]> {
++        if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
++        let mut result = [0; 32];
++        for (i, byte) in result.iter_mut().enumerate() {
++            *byte = u8::from_str_radix(value.get(i * 2..i * 2 + 2)?, 16).ok()?;
++        }
++        Some(result)
++    }
++
++    fn parse(text: &str) -> Result<Config, String> {
++        let mut result = DEFAULT;
++        let mut seen = 0u8;
++        for (n, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
++            let line = line.split('#').next().unwrap_or("").trim();
++            if line.is_empty() { continue; }
++            let bad = || format!("line {}: invalid or duplicate setting {:?}", n + 1, line);
++            let (key, value) = line.split_once('=').ok_or_else(bad)?;
++            let value = value.trim();
++            let bit = match key.trim() {
++                "graphics_noopt" => {
++                    result.graphics = match value {
++                        "all" | "1" => Graphics::All,
++                        "off" | "0" => Graphics::Off,
++                        "bda" => Graphics::Bda,
++                        "vertex_bda" => Graphics::VertexBda,
++                        "fragment_bda" => Graphics::FragmentBda,
++                        "nonuniform" => Graphics::NonUniform,
++                        "image" => Graphics::Image,
++                        _ => Graphics::Digest(
++                            value.strip_prefix("digest:").and_then(digest_of).ok_or_else(bad)?
++                        ),
++                    };
++                    1
++                }
++                "ordinary_shapes" => {
++                    result.shapes = match value {
++                        "all" | "1" => Shapes::All,
++                        "off" | "0" => Shapes::Off,
++                        "large" => Shapes::Large,
++                        "color4" => Shapes::Color4,
++                        "plain" => Shapes::Plain,
++                        "storage" => Shapes::Storage,
++                        "heap_clear" => Shapes::HeapClear,
++                        _ => return Err(bad()),
++                    };
++                    2
++                }
++                "staged_present" => {
++                    result.present = match value {
++                        "all" | "1" => Present::All,
++                        "off" | "0" => Present::Off,
++                        "single" => Present::Single,
++                        "resize" => Present::Resize,
++                        "shader" => Present::Shader,
++                        _ => return Err(bad()),
++                    };
++                    4
++                }
++                "trace" => {
++                    result.trace = match value { "0" => false, "1" => true, _ => return Err(bad()) };
++                    8
++                }
++                _ => return Err(bad()),
++            };
++            if seen & bit != 0 { return Err(bad()); }
++            seen |= bit;
++        }
++        Ok(result)
++    }
++
++    /// Read the profile next to QEMU once; missing/invalid files use the known working profile.
++    pub fn config() -> &'static Config {
++        static CONFIG: OnceLock<Config> = OnceLock::new();
++        CONFIG.get_or_init(|| {
++            let Ok(exe) = std::env::current_exe() else { return DEFAULT; };
++            let path = exe.with_file_name("vega13.conf");
++            match std::fs::read_to_string(&path) {
++                Ok(contents) => match parse(&contents) {
++                    Ok(config) => config,
++                    Err(error) => {
++                        eprintln!("Issue #181 v13: invalid {}: {}; using v12 0x02a defaults", path.display(), error);
++                        DEFAULT
++                    }
++                },
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT,
++                Err(error) => {
++                    eprintln!("Issue #181 v13: cannot read {}: {}; using v12 0x02a defaults", path.display(), error);
++                    DEFAULT
++                }
++            }
++        })
++    }
++
++    /// Separate persistent caches by effective behavioural profile; trace does not change it.
++    pub fn cache_tag() -> String {
++        let c = config();
++        let profile = format!("vega13:{:?}:{:?}:{:?}", c.graphics, c.shapes, c.present);
++        hex(&Sha256::digest(profile.as_bytes())[..8])
++    }
++
++    /// Whether this new IOSurface shape should use the ordinary path.
++    pub fn ordinary_shape(plane: u64, width: u64, height: u64, texel_bytes: u64, storage: bool) -> bool {
++        match config().shapes {
++            Shapes::All => true,
++            Shapes::Off | Shapes::HeapClear => false,
++            Shapes::Large => width.saturating_mul(height) >= 524288,
++            Shapes::Color4 => plane == 0 && texel_bytes == 4,
++            Shapes::Plain => !storage,
++            Shapes::Storage => storage,
++        }
++    }
++
++    /// Structural traits of the specialized SPIR-V words passed to the driver.
++    /// A scan is module-level, not a proof that every instruction is reachable from the entry point.
++    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++    pub struct ShaderTraits {
++        bda: bool,
++        vertex_bda: bool,
++        fragment_bda: bool,
++        nonuniform: bool,
++        image: bool,
++    }
++
++    impl ShaderTraits {
++        /// Collect actual opcodes/decorations, not merely advertised capabilities.
++        pub fn add(&mut self, words: &[u32], stage: ash::vk::ShaderStageFlags) {
++            use ash::vk::ShaderStageFlags;
++            let mut bda = false;
++            let mut nonuniform = false;
++            let mut image = false;
++            let mut at = 5usize; // SPIR-V header
++            while at < words.len() {
++                let header = words[at];
++                let len = (header >> 16) as usize;
++                let Some(end) = at.checked_add(len) else { break; };
++                if len == 0 || end > words.len() { break; }
++                let op = header & 0xffff;
++                let ins = &words[at..end];
++                // OpConvertUToPtr (120), OpTypePointer (32) PhysicalStorageBuffer (5349).
++                bda |= op == 120 || (op == 32 && ins.get(2) == Some(&5349));
++                // OpDecorate / OpMemberDecorate NonUniform (5300).
++                nonuniform |= (op == 71 && ins.get(2) == Some(&5300))
++                    || (op == 72 && ins.get(3) == Some(&5300));
++                // Core sampling/fetch/gather, image read/write and query instructions.
++                image |= (87..=99).contains(&op) || (101..=107).contains(&op);
++                at = end;
++            }
++            self.bda |= bda;
++            self.vertex_bda |= bda && stage == ShaderStageFlags::VERTEX;
++            self.fragment_bda |= bda && stage == ShaderStageFlags::FRAGMENT;
++            self.nonuniform |= nonuniform;
++            self.image |= image;
++        }
++
++        /// Match the selected scope; Vulkan's flag still applies to the whole pipeline.
++        pub fn noopt(&self, mode: Graphics, digest: &[u8; 32]) -> bool {
++            match mode {
++                Graphics::All => true,
++                Graphics::Off => false,
++                Graphics::Bda => self.bda,
++                Graphics::VertexBda => self.vertex_bda,
++                Graphics::FragmentBda => self.fragment_bda,
++                Graphics::NonUniform => self.nonuniform,
++                Graphics::Image => self.image,
++                Graphics::Digest(wanted) => &wanted == digest,
++            }
++        }
++
++        /// One diagnostic per translated render content, never per draw.
++        pub fn flags(&self, digest: &[u8; 32]) -> ash::vk::PipelineCreateFlags {
++            let c = config();
++            let selected = self.noopt(c.graphics, digest);
++            if c.trace {
++                eprintln!("Issue #181 v13: graphics pipeline digest={} traits={:?} noopt={}",
++                    hex(digest), self, selected);
++            }
++            if selected { ash::vk::PipelineCreateFlags::DISABLE_OPTIMIZATION }
++            else { ash::vk::PipelineCreateFlags::empty() }
++        }
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++        #[test]
++        fn working_defaults_and_independent_modes() {
++            assert_eq!(parse("").unwrap(), DEFAULT);
++            let c = parse("graphics_noopt=fragment_bda\nordinary_shapes=heap_clear\nstaged_present=single").unwrap();
++            assert_eq!((c.graphics, c.shapes, c.present), (Graphics::FragmentBda, Shapes::HeapClear, Present::Single));
++            assert!(parse("shadow_reads=0").is_err());
++            assert!(parse("trace=0\ntrace=1").is_err());
++            assert!(parse("graphics_noopt=digest:bad").is_err());
++        }
++        #[test]
++        fn scan_uses_instructions_and_stage() {
++            let mut t = ShaderTraits::default();
++            let words = [0x07230203,0,0,0,0,(4<<16)|120,1,2,3,(3<<16)|71,2,5300];
++            t.add(&words, ash::vk::ShaderStageFlags::FRAGMENT);
++            assert!(t.noopt(Graphics::FragmentBda, &[0;32]));
++            assert!(!t.noopt(Graphics::VertexBda, &[0;32]));
++            assert!(t.noopt(Graphics::NonUniform, &[0;32]));
++            assert!(!t.noopt(Graphics::Image, &[0;32]));
++        }
++    }
++}
+ mod function_table;
+ mod hazard;
+ mod host_bytes;
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -272,7 +272,9 @@
+     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
+     /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
+     /// with the image in the feedback layout.
+-    pub(crate) feedback_loop: bool,
++    pub(crate) feedback_loop: bool,
++    /// Temporary downstream Vega graphics experiment.
++    pub(crate) vega_compat: bool,
+     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
+     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
+     pub(crate) fault: Option<ash::ext::device_fault::Device>,
+@@ -544,7 +546,12 @@
+         let instance = physical.instance().clone();
+         let vk_instance = instance.vk();
+         let raw = physical.raw();
+-        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        let vega_compat = if cfg!(windows) {
++            // SAFETY: the live instance enumerated the physical device.
++            let props = unsafe { vk_instance.get_physical_device_properties(raw) };
++            crate::vega_compat::target(props.vendor_id, props.device_id)
++        } else { false };
+         // Under `m2v_shared_view`, a device the test gives no view of its own reads its memory
+         // types through the refused device's (docs/VALIDATION.md).
+         #[cfg(all(test, m2v_shared_view, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -859,7 +866,8 @@
+             counters,
+             ticks,
+             calibrated,
+-            feedback_loop: capabilities.feedback_loop,
++            feedback_loop: capabilities.feedback_loop,
++            vega_compat,
+             fault,
+             indirect,
+             attachment_reads: capabilities.attachment_reads,
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1208,8 +1208,9 @@
+         let window = translator.profile().push_window();
+         let (draws, (numbered, constexprs)) = draws(&pipeline, nonzero_first_instance, window)?;
+         let samples = lowered.raster_sample_count;
+-        let mut stages = Vec::new();
+-        let mut notes: Vec<_> = constexpr_notes(translator.profile(), &constexprs).collect();
++        let mut stages = Vec::new();
++        let mut traits = crate::vega_compat::ShaderTraits::default();
++        let mut notes: Vec<_> = constexpr_notes(translator.profile(), &constexprs).collect();
+         for stage in &pipeline.stages {
+             let mut values = Vec::new();
+             for constant in &stage.specialization.constants {
+@@ -1242,8 +1243,11 @@
+                 }));
+             };
+             let flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
+-            let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
+-            let info = vk::ShaderModuleCreateInfo::default().code(&words);
++            let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
++            if core.vega_compat {
++                traits.add(&words, kind);
++            }
++            let info = vk::ShaderModuleCreateInfo::default().code(&words);
+             // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where
+             // the translator's are, for the features device creation enabled.
+             let module = match unsafe { core.device.create_shader_module(&info, None) } {
+@@ -1279,14 +1283,18 @@
+             (false, PrimitiveTopologyClass::Point) => Some(vk::PrimitiveTopology::POINT_LIST),
+             _ => None,
+         };
+-        Ok(RenderCompiled {
+-            core: Arc::clone(core),
+-            stages,
+-            fixed: Fixed::of(&pipeline),
+-            flags: match core.feedback_loop {
+-                true => vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT,
+-                false => vk::PipelineCreateFlags::empty(),
+-            },
++        let digest = pipeline.content_digest();
++        let compat = if core.vega_compat {
++            traits.flags(&digest)
++        } else { vk::PipelineCreateFlags::empty() };
++        Ok(RenderCompiled {
++            core: Arc::clone(core),
++            stages,
++            fixed: Fixed::of(&pipeline),
++            flags: (match core.feedback_loop {
++                true => vk::PipelineCreateFlags::COLOR_ATTACHMENT_FEEDBACK_LOOP_EXT,
++                false => vk::PipelineCreateFlags::empty(),
++            }) | compat,
+             primary: Main::default(),
+             named: named.map(|list| (list, Main::default())),
+             later: Mutex::new(Vec::new()),
+@@ -1293,7 +1301,7 @@
+             rasterizes_points: pipeline.graphics.writes_point_size
+                 || lowered.input_primitive_topology == PrimitiveTopologyClass::Point,
+             notes,
+-            digest: pipeline.content_digest(),
++            digest,
+             draws,
+             numbered,
+             constexprs,
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -1359,7 +1359,20 @@
+         self.texture(descriptor, Reach::Views, source)
+     }
+ 
+-    /// The source of a texture placed at `offset` in `heap`: the heap's block, which the consumer
++    /// Downstream experiment for a fresh, non-aliased IOSurface heap image.
++    /// Unlike a normal Metal heap texture, initialize its image to zero at homing.
++    /// The caller must own a fresh range and guarantee no live alias reads its bytes.
++    pub fn new_heap_texture_for_views_initialized(
++        &self,
++        descriptor: &TextureDescriptor,
++        heap: HeapRange,
++        offset: u64,
++    ) -> Result<Texture, Error> {
++        let source = self.heap_source(descriptor, heap, offset)?;
++        self.texture_with_initialization(descriptor, Reach::Views, source, true)
++    }
++
++    /// The source of a texture placed at `offset` in `heap`: the heap's block, which the consumer
+     /// holds and which is a Private block of the pool's memory.
+     ///
+     /// Err: [`Error::NoSuchBlock`]; [`Gap::HeapTexture`] for a Shared or exported block.
+@@ -1586,12 +1599,22 @@
+     }
+ 
+     /// A texture of `descriptor`, reached as `reach` says, its image made as `source` says.
+-    fn texture(
+-        &self,
+-        descriptor: &TextureDescriptor,
+-        reach: Reach,
+-        source: Source<'_>,
+-    ) -> Result<Texture, Error> {
++    fn texture(
++        &self,
++        descriptor: &TextureDescriptor,
++        reach: Reach,
++        source: Source<'_>,
++    ) -> Result<Texture, Error> {
++        self.texture_with_initialization(descriptor, reach, source, false)
++    }
++
++    fn texture_with_initialization(
++        &self,
++        descriptor: &TextureDescriptor,
++        reach: Reach,
++        source: Source<'_>,
++        initialize_heap: bool,
++    ) -> Result<Texture, Error> {
+         let d = *descriptor;
+         let (shape, mut plan, usage) = self.prepare(&d)?;
+         let index = match reach {
+@@ -1730,7 +1753,7 @@
+         let foreign = acquired.map(|(buffer, offset)| (buffer, offset, bytes));
+         core.counters.rise(Gauge::Textures);
+         // A clear zeroes it in its move home.
+-        let zero = placed.then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
++        let zero = (placed || initialize_heap).then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
+         // An image in place over a buffer is the buffer's linear image, of no feedback usage
+         // (`Plan::linear_usage`); any other keeps its home, shader-read-only or general, which a
+         // pass moves it from to the feedback layout and back.

@@ -1,0 +1,280 @@
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+--- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+@@ -466,7 +466,9 @@
+     /// The device's identity and the capability answers beyond [`caps`](GpuDevice::caps): every
+     /// family and feature set of the SDK, and the identity and capability getters. Read on each
+     /// call; only the graphics lane asks it, once per device.
+-    fn identity_caps(&self) -> IdentityCaps;
++    fn identity_caps(&self) -> IdentityCaps;
++    /// Whether this device uses the temporary downstream Windows Vega ablation profile.
++    fn issue181_vega_compat(&self) -> bool { false }
+     /// Whether the device makes render pipelines with the private state Apple's OpenGL renderer
+     /// sets ([`FullRenderPipelineDesc::private_state`]): on the Vulkan platform, always. The
+     /// graphics lane offers `PRIVATE_RENDER_STATE` where it does.
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1163,7 +1163,12 @@
+         &self.facts
+     }
+ 
+-    /// The texture indices of the platform's own.
++    /// Whether this is one of the Windows Vega APUs under test.
++    pub fn windows_vega_igpu(&self) -> bool {
++        metal2vulkan_runtime::vega_compat::target(self.facts.vendor_id, self.facts.device_id)
++    }
++
++    /// The texture indices of the platform's own.
+     pub fn indices(&self) -> &OwnIndices {
+         &self.indices
+     }
+@@ -1343,7 +1348,19 @@
+     // lost device's fault is placed (`super::fault`).
+     let allocations = Arc::new(super::fault::Allocations::default());
+     options.block_mappings = Some(Arc::clone(&allocations) as Arc<dyn rt::BlockMappings>);
+-    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
++    let vega = if cfg!(windows) {
++        // SAFETY: the live instance enumerated this physical device.
++        let props = unsafe { raw.get_physical_device_properties(physical.raw()) };
++        metal2vulkan_runtime::vega_compat::target(props.vendor_id, props.device_id)
++    } else { false };
++    if vega {
++        eprintln!("Issue #181 v13: active profile {:?}; cache={}",
++            metal2vulkan_runtime::vega_compat::config(), metal2vulkan_runtime::vega_compat::cache_tag());
++    }
++    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| {
++        if vega { dir.join(format!("{CACHE}-vega13-{}", metal2vulkan_runtime::vega_compat::cache_tag())) }
++        else { dir.join(CACHE) }
++    });
+     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
+     let device = rt::Device::new(physical, options)?;
+     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
+@@ -2386,9 +2403,11 @@
+     }
+ 
+     /// [`answers::identity`], with rt's linear alignment of each format.
+-    fn identity_caps(&self) -> IdentityCaps {
+-        identity_of(self)
+-    }
++    fn identity_caps(&self) -> IdentityCaps {
++        identity_of(self)
++    }
++
++    fn issue181_vega_compat(&self) -> bool { self.windows_vega_igpu() }
+ 
+     /// Yes, as on the Vulkan platform: the graphics lane offers its pipelines' private state, and
+     /// rt's pipelines, once built, take it.
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+@@ -817,7 +817,16 @@
+                 len: block.len,
+             };
+             // The texture holds the block from here: this handle goes at once.
+-            let made = self.rt().new_heap_texture_for_views(&d, heap, 0);
++            // This block was freshly taken exclusively for this shape. The heap_clear
++            // experiment retains heap binding and alias tracking, but initializes the image.
++            let made = if self.windows_vega_igpu()
++                && metal2vulkan_runtime::vega_compat::config().shapes
++                    == metal2vulkan_runtime::vega_compat::Shapes::HeapClear
++            {
++                self.rt().new_heap_texture_for_views_initialized(&d, heap, 0)
++            } else {
++                self.rt().new_heap_texture_for_views(&d, heap, 0)
++            };
+             drop(block);
+             made.map(|texture| (texture, heap.len))
+         })();
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -7371,8 +7371,19 @@
+         if let Some(found) = self.plane_shape(platform, device, block, &key) {
+             return Some(found);
+         }
+-        if self.shapes_placed.load(Ordering::Acquire)
+-            && self.fills_at_once(block)
++        let ordinary = device.issue181_vega_compat()
++            && metal2vulkan_runtime::vega_compat::ordinary_shape(
++                key.plane, key.width, key.height, key.texel_bytes, key.storage);
++        if device.issue181_vega_compat() && metal2vulkan_runtime::vega_compat::config().trace {
++            static TRACED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++            if TRACED.fetch_add(1, Ordering::Relaxed) < 128 {
++                log::info!("Issue #181 v13: shape {}x{} plane={} texel={} storage={} force_ordinary={}",
++                    key.width, key.height, key.plane, key.texel_bytes, key.storage, ordinary);
++            }
++        }
++        if self.shapes_placed.load(Ordering::Acquire)
++            && !ordinary
++            && self.fills_at_once(block)
+             && !self.fills_zeros(block)
+             && let Some(image) = maker(device, desc, true)
+             && let Some(placed) = self.placed_shape(device, block, key, image)
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -240,7 +240,9 @@
+     /// The scanout's ramp, made at its first use; `None` inside where the platform refused it.
+     scanout_ramp: Kept<ScanoutRead<P>>,
+     /// Staging texture used to GPU-scale a raw scanout whose size differs from the window's image.
+-    scanout_stage: Mutex<Option<P::Texture>>,
++    scanout_stage: Mutex<Option<P::Texture>>,
++    /// Dimensions and remaining staged copies for the resize-only experiment.
++    vega_present_state: Mutex<Option<([u64; 6], u8)>>,
+     /// What draws the guest's cursor where the window draws it (`cursor`): its pipelines and its
+     /// glyph's texture, made at their first use.
+     cursor: Mutex<CursorPass<P>>,
+@@ -570,7 +572,8 @@
+             color_table: Mutex::new(None),
+             ramps: Mutex::default(),
+             scanout_ramp: Kept::new(),
+-            scanout_stage: Mutex::new(None),
++            scanout_stage: Mutex::new(None),
++            vega_present_state: Mutex::new(None),
+             cursor: Mutex::new(CursorPass::cursor()),
+             overlay: Mutex::new(CursorPass::overlay()),
+             #[cfg(test)]
+@@ -610,7 +613,8 @@
+         *self.color_table.lock() = None;
+         self.ramps.lock().clear();
+         self.scanout_ramp.forget();
+-        *self.scanout_stage.lock() = None;
++        *self.scanout_stage.lock() = None;
++        *self.vega_present_state.lock() = None;
+         *self.cursor.lock() = CursorPass::cursor();
+         *self.overlay.lock() = CursorPass::overlay();
+     }
+@@ -905,7 +909,10 @@
+             let (from, to) = (surface.pixel_format(), texture.pixel_format());
+             self.presented.seen_format(from, to);
+             let same_size = surface.width() == region.width && surface.height() == region.height;
+-            let copied = same_size && BGRA8_FORMATS.contains(&from) && BGRA8_FORMATS.contains(&to);
++            let force_shader = self.device.issue181_vega_compat()
++                && metal2vulkan_runtime::vega_compat::config().present
++                    == metal2vulkan_runtime::vega_compat::Present::Shader;
++            let copied = !force_shader && same_size && BGRA8_FORMATS.contains(&from) && BGRA8_FORMATS.contains(&to);
+             let drawn = if color.is_none() && copied {
+                 self.encode_surface(&surface, texture, region)
+             } else {
+@@ -1533,14 +1540,24 @@
+         if (x, y, width, height) != (0, 0, texture_width, texture_height) {
+             self.clear(&command_buffer, texture);
+         }
+-        if width > 0 && height > 0 {
+-            let blit = Open::new(
+-                no_catch(command_buffer.blit_encoder(OnFault::Die))?,
+-                end_blit::<P>,
+-            );
+-            no_catch(blit.get().encode(
+-                OnFault::Die,
+-                BlitCmd::CopyTextureRegion {
++        if width > 0 && height > 0 {
++            if self.device.issue181_vega_compat()
++                && surface.pixel_format() == texture.pixel_format()
++                && BGRA8_FORMATS.contains(&surface.pixel_format())
++                && self.vega_stage_copy([width, height, texture_width, texture_height, x, y])
++                && self.vega_staged_present(
++                    &command_buffer, surface, texture, PixelRect { x, y, width, height }
++                ).is_some()
++            {
++                return Some(command_buffer);
++            }
++            let blit = Open::new(
++                no_catch(command_buffer.blit_encoder(OnFault::Die))?,
++                end_blit::<P>,
++            );
++            no_catch(blit.get().encode(
++                OnFault::Die,
++                BlitCmd::CopyTextureRegion {
+                     source_texture: surface,
+                     source_slice: 0,
+                     source_level: 0,
+@@ -1557,7 +1574,86 @@
+         Some(command_buffer)
+     }
+ 
+-    /// The converter, made at its first use; `None` where the platform refuses its library, a
++    /// Whether this eligible display copy uses the two-transfer compatibility path.
++    fn vega_stage_copy(&self, dimensions: [u64; 6]) -> bool {
++        use metal2vulkan_runtime::vega_compat::{config, Present};
++        let c = config();
++        let mut resize = false;
++        if c.present == Present::Resize || c.trace {
++            let mut state = self.vega_present_state.lock();
++            if state.as_ref().is_none_or(|(old, _)| *old != dimensions) {
++                *state = Some((dimensions, 12));
++                if c.trace {
++                    log::info!("Issue #181 v13: present dimensions={dimensions:?} mode={:?}", c.present);
++                }
++            }
++            if let Some((_, left)) = state.as_mut() {
++                resize = *left > 0;
++                *left = left.saturating_sub(1);
++            }
++        }
++        match c.present {
++            Present::All | Present::Single => true,
++            Present::Resize => resize,
++            Present::Off | Present::Shader => false,
++        }
++    }
++
++    /// Preserve the v12 staging transfer; single changes only the encoder boundary.
++    fn vega_staged_present(
++        &self,
++        cb: &P::CommandBuffer,
++        surface: &P::Texture,
++        texture: &P::Texture,
++        region: PixelRect,
++    ) -> Option<()> {
++        use metal2vulkan_runtime::vega_compat::{config, Present};
++        let width = region.width;
++        let height = region.height;
++        let row = width.checked_mul(4)?.checked_add(255)? & !255;
++        let length = row.checked_mul(height)?;
++        if length > (64_u64 << 20) { return None; }
++        let stage = self.device.new_scratch_buffer_of_length(OnFault::Return, length, 0)
++            .ok().flatten()?;
++        let out = BlitCmd::CopyTextureToBuffer {
++            source_texture: surface,
++            source_slice: 0,
++            source_level: 0,
++            source_origin: MtlOrigin::new(0, 0, 0),
++            source_size: MtlSize::new(width, height, 1),
++            destination_buffer: &stage,
++            destination_offset: 0,
++            destination_bytes_per_row: row,
++            destination_bytes_per_image: length,
++        };
++        let into = BlitCmd::CopyBufferToTexture {
++            source_buffer: &stage,
++            source_offset: 0,
++            source_bytes_per_row: row,
++            source_bytes_per_image: length,
++            source_size: MtlSize::new(width, height, 1),
++            destination_texture: texture,
++            destination_slice: 0,
++            destination_level: 0,
++            destination_origin: MtlOrigin::new(region.x, region.y, 0),
++        };
++        let blit = Open::new(no_catch(cb.blit_encoder(OnFault::Die))?, end_blit::<P>);
++        no_catch(blit.get().encode(OnFault::Die, out));
++        if config().present == Present::Single {
++            no_catch(blit.get().encode(OnFault::Die, into));
++            blit.end();
++        } else {
++            blit.end();
++            let blit = Open::new(no_catch(cb.blit_encoder(OnFault::Die))?, end_blit::<P>);
++            no_catch(blit.get().encode(OnFault::Die, into));
++            blit.end();
++        }
++        // Do not recycle the scratch buffer until the GPU is finished.
++        no_catch(cb.add_completed_handler(OnFault::Die, Box::new(move |_| drop(stage))));
++        Some(())
++    }
++
++    /// The converter, made at its first use; `None` where the platform refuses its library, a
+     /// pipeline or a buffer.
+     fn converter(&self) -> Option<Arc<Converter<P>>> {
+         self.converter.get_or_make(|| {

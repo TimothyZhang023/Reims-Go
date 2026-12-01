@@ -5,7 +5,7 @@ name: Build Portable Runtime (Alpha)
 on:
   push:
     branches:
-      - fix/vega-issue181-v12
+      - fix/vega-issue181-v13
   workflow_dispatch:
 
 permissions:
@@ -75,7 +75,7 @@ jobs:
           git -C $utilRepo checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { throw 'reims-util checkout failed' }
           $short = (git -C $work rev-parse --short=7 HEAD).Trim()
-          $releaseId = "$short-vega12"
+          $releaseId = "$short-vega13"
           "short=$short" >> $env:GITHUB_OUTPUT
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
 
@@ -116,7 +116,7 @@ jobs:
           rustup toolchain install --profile minimal "$toolchain"
           cargo +"$toolchain" fetch --locked --target x86_64-pc-windows-gnullvm
 
-      - name: Apply Metal2Vulkan Vega v12 experiment patches
+      - name: Apply Metal2Vulkan Vega v13 experiment patches
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -133,9 +133,7 @@ jobs:
           pwsh -NoProfile -File scripts/apply-patch-series.ps1 -ReimsRepo $env:UPSTREAM_DIR -UtilRepo $env:REIMS_UTIL_DIR -MetalRepo $metal -OnlyMetal -ResultFile $result
           if ($LASTEXITCODE -ne 0) { throw 'Metal2Vulkan patch failed' }
           $r = Get-Content -Raw $result | ConvertFrom-Json
-          foreach ($required in 'metal2vulkan-issue181-vega-v12-config.patch', 'metal2vulkan-issue181-vega-v12-feedback.patch', 'metal2vulkan-issue181-vega-v12-pipelines.patch') {
-            if ($r.applied -notcontains $required) { throw "Vega v12 patch was not applied: $required" }
-          }
+          if ($r.applied -notcontains 'metal2vulkan-issue181-vega-v13-graphics-shapes.patch') { throw 'Vega v13 patch was not applied' }
           $all = @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ }) + @($r.applied)
           "APPLIED_PATCHES=$($all -join ',')" >> $env:GITHUB_ENV
 
