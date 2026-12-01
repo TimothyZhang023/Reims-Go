@@ -22,8 +22,7 @@
 | [`reims-vgpu-cargo-lock.patch`](reims-vgpu-cargo-lock.patch) | `reims-vgpu` (`Cargo.lock`) | 同步 Metal2Vulkan 到 `89fb420`，更新两个 Cargo.toml 依赖及三个 Cargo.lock source 锁定信息 | 仅用于构建可复现；上游补齐 `Cargo.lock` 后删除 |
 | [`reims-vgpu-win32-unicode-input.patch`](reims-vgpu-win32-unicode-input.patch) | `reims-vgpu` (`crates/reims-vgpu-window`) | 通过 `SDL_SetWindowsMessageHook` 在设置 `REIMS_GO_INPUT_URL`（仅限 `127.0.0.1`）时转发非物理按键的 `WM_CHAR`/`WM_UNICHAR`/`WM_IME_CHAR`，解决 Windows IME 与中文输入被吞 | 待编入 `alpha` 冒烟验证后提 PR |
 | [`reims-vgpu-display-fixed-mode.patch`](reims-vgpu-display-fixed-mode.patch) | `reims-vgpu` (`crates/reims-vgpu-window`, `crates/reims-vgpu`) | 新增 `REIMS_VGPU_WINDOW_FIXED_MODE=1` 将全屏/窗口物理尺寸与客体渲染分辨率解耦，按 `scale * (guest_w / drawable_w)` 推导有效 DPI，并在帧尺寸与目标区域不一致时自动走线性采样 GPU 着色器缩放（支持 4K 全屏 1.5× 超采样 `5120×2880` HiDPI） | `git apply --check` 在 `3731afd9` 通过；待编入 `alpha` 真机验证后提 PR |
-| [`reims-vgpu-issue181-vega.patch`](reims-vgpu-issue181-vega.patch) | `reims-vgpu` | Windows Vega APU (Issue #181)：D3D11 import 拒绝后沿用 CPU-copy 回退；独立关闭 placed shape image 分配的实验性黑屏规避 | Alpha 实验补丁，待 Windows Vega 真机验证 |
-| [`reims-vgpu-issue181-vega-v2.patch`](reims-vgpu-issue181-vega-v2.patch) | `reims-vgpu` | Windows Vega v2：BGRA8 storage-first、buffer-mediated present、QMP Shared buffer 像素校验 | 实验性兼容修复，待真机验证 |
+| [`reims-vgpu-issue181-vega-d3d11-import.patch`](reims-vgpu-issue181-vega-d3d11-import.patch) | `reims-vgpu` | 仅保留 Windows Vega APU D3D11 外部图像导入拒绝，沿用 CPU-copy 回退；恢复上游 placed shape images | 独立的 Issue #181 device-loss 规避，待 v11 真机验证 |
 | [`reims-ctl-win32-random-bytes.patch`](reims-ctl-win32-random-bytes.patch) | `reims-vgpu` (`crates/reims-ctl/src/vm.rs`) | 修复 Windows 下打不开 `/dev/urandom` 时回退到低熵时间戳种子的缺陷，改用标准库 `RandomState`（底层调用 `ProcessPrng`）生成 MAC/ROM 随机字节 | `git apply --check` 通过；待编入 `alpha` 验证后提 PR |
 | [`reims-ctl-virtio-discard-iothread.patch`](reims-ctl-virtio-discard-iothread.patch) | `reims-vgpu` (`crates/reims-ctl/src/qemu.rs`) | 为 VirtIO 系统盘补齐 `discard=unmap`（与 NVMe 一致透传客体 TRIM）并启用独立 `-object iothread,id=io0`，避免块完成回调与 QEMU 主循环争抢 | `git apply --check` 在 `3731afd9` 与上游 `main` 均通过；真机实测与休眠唤醒通过，暂留 `patches/` 待编入 `alpha` 验证后提 PR |
 | [`reims-ctl-qcow2-l2-cache.patch`](reims-ctl-qcow2-l2-cache.patch) | `reims-vgpu` (`crates/reims-ctl/src/qemu.rs`) | 按 `qcow2` 文件头虚拟容量与簇大小计算全覆盖所需 `l2-cache-size`（上限 32 MiB，仅大于 8 MiB 默认值时追加），避免非 Linux 宿主默认 8 MiB 上限仅覆盖 64 GiB | `git apply --check` 在 `3731afd9` 与上游 `main` 均通过；128 GiB 镜像真机实测通过，暂留 `patches/` 待编入 `alpha` 验证后提 PR |
@@ -32,26 +31,25 @@
 | [`qemu-whpx-win10-startup-ipis.patch`](qemu-whpx-win10-startup-ipis.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 在 Win10 开启 `kernel-irqchip` 且多核启动时经 `WHvRequestInterrupt` 转发 INIT/SIPI，避免 XNU 从核卡死（依赖上一项） | 8/12 核冷启动通过；客体软重启待验证，待提 PR |
 | [`qemu-whpx-nested-virt-nonfatal.patch`](qemu-whpx-nested-virt-nonfatal.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 部分 Win11 宿主设置嵌套虚拟化属性返回 `0x80370302` 时改为警告并清零特性位，保留 `kernel-irqchip=on` 加速（依赖前两项） | 待编入 `alpha` 并在 Win11 真机验证后提 PR |
 | [`qemu-win32-coroutine-fiber-commit.patch`](qemu-win32-coroutine-fiber-commit.patch) | `vendor/qemu` (`util/coroutine-windows.c`) | 改用 `CreateFiberEx(64 KiB, 1 MiB, ...)` 将协程初始提交降至 1/16，并判空与检查 `IsThreadAFiber()`，避免高并发 I/O 时 `SwitchToFiber(NULL)` 崩溃 | `git apply --check` 通过；待编入 `alpha` 真机验证后提 PR |
-| [`reims-vgpu-issue181-vega-v7-cache.patch`](reims-vgpu-issue181-vega-v7-cache.patch) | reims-vgpu | v7 独立 shader cache | 实验性 |
-| [`metal2vulkan-issue181-vega-feedback-loop.patch`](metal2vulkan-issue181-vega-feedback-loop.patch) | `metal2vulkan` (`crates/metal2vulkan-runtime/src/floor.rs`) | Vega v3：过滤可选 attachment feedback loop 扩展，沿用既有 shadow-copy attachment reads 路径 | 实验性，待真机验证 |
 
-| [`metal2vulkan-issue181-vega-v7.patch`](metal2vulkan-issue181-vega-v7.patch) | metal2vulkan | Vulkan pipeline DISABLE_OPTIMIZATION（graphics / compute / stage helper / own kernels），作为 descriptor/compiler 错误的独立规避实验，不改变 bindless ABI；驱动可忽略提示 | 实验性，待真机验证 |
+| [`metal2vulkan-issue181-vega-graphics-noopt.patch`](metal2vulkan-issue181-vega-graphics-noopt.patch) | `metal2vulkan` (`device.rs`, `render.rs`) | Windows Vega 专有 Vulkan 驱动的 graphics-only DISABLE_OPTIMIZATION；隔离持久 cache；保留原生 feedback loop、compute 优化与资源路径 | v11 最小候选，待真机消融与性能验证 |
 
 ---
 
 ## 待上游化 PR 证据摘要
 
-### Windows Vega APU（Issue #181）
+### Windows Vega APU（Issue #181）— v11
 
-- **基线**：reims-vgpu `3731afd9b13416a24f74ec27a90b3913aef2dcc0`（当前上游 master），Metal2Vulkan `89fb4207967f7a354d3ae96b9d5f09d3ba852ad4`（当前上游 master）。QEMU 与 reims-util 保持 reims-vgpu 固定版本。Metal2Vulkan 相比此前基线只修改事件测试。
-- **自动兼容模式**：Windows AMD Vega APU PCI ID `1002:15dd/15d8/1636/1638/164c/15e7` 自动启用全部规避。移除 v1～v3 自定义环境变量，其他平台与 GPU 不改变行为。
-- **v1**：拒绝共享 D3D11 surface import，沿用 CPU copy；使用 ordinary shape images 而非 placed images，保留 per-shape cache 与 Metal/Vulkan 加速。
-- **v2**：BGRA8 plane 0 优先 storage shape，保留 guest usage 和 write tracking；同格式 BGRA8 present 经 Shared buffer 双段 GPU copy；QMP 限频读回探针仅记录像素统计。真机 `1002:1638` / Adrenalin 26.5.2 的读回显示 IOSurface 与 QMP 均为 `nonblack=0 unchanged=0`，Present 持续完成。
-- **v3**：在 Metal2Vulkan floor 过滤可选 `VK_EXT_attachment_feedback_loop_layout`，保留 `attachment_reads` 并选择已有 shadow-copy 实现。尚未证明它是黑屏根因。
-- **v7 独立实验**：从已通过构建的 v3 自动兼容版分叉，与 v4/v5 不累积；Vulkan pipeline DISABLE_OPTIMIZATION（graphics / compute / stage helper / own kernels），作为 descriptor/compiler 错误的独立规避实验，不改变 bindless ABI；驱动可忽略提示。默认按 Windows Vega PCI ID 生效；独立缓存；尚未证明黑屏根因。
-- **构建**：先应用 Reims/QEMU/util 补丁，再 `cargo fetch --locked`，核实 Cargo git checkout 的 Metal2Vulkan commit 后应用独立补丁；pack-runtime 校验实际 diff，归档原始源树及补丁，并检查 QEMU 内存在 v3 marker。
-- **验收**：实际 Windows Vega 主机启动至 Tahoe 桌面、有正常图像且无 `ERROR_DEVICE_LOST`；未验证前不得宣称修复成功或发布 stable。
+- **基线**：reims-vgpu `3731afd9b13416a24f74ec27a90b3913aef2dcc0`，Metal2Vulkan `89fb4207967f7a354d3ae96b9d5f09d3ba852ad4`，均为本轮核实的上游 master；QEMU、reims-util 继续使用固定版本。
+- **实测证据**：Windows / AMD Cezanne `1002:1638` / Adrenalin 26.5.2（Vulkan driverVersion 8388887）上，用户确认 `3731afd-vega7` 可以运行，其他实验版本没有解决黑屏；v7 的不同点是 graphics、compute、stage-helper、own kernels 的 pipeline create flags 请求 DISABLE_OPTIMIZATION，并使用独立 cache。7 项基础 descriptor/BDA probe 均通过。此证据不证明 graphics-only 已足够，也未定位具体错误 SPIR-V。
+- **v11 收敛**：以已验证 v7 为回退，保留独立 D3D11 import 拒绝补丁，恢复原生 placed images、普通 IOSurface shape、直接 Present、原生 attachment feedback loop、原生 compute/own/stage-helper pipeline、BDA/FP16/subgroup/队列/内存策略。去掉实验像素探针及每帧日志。仅对 Windows Vega APU `1002:15dd/15d8/1636/1638/164c/15e7` 且 `VK_DRIVER_ID_AMD_PROPRIETARY` 的 graphics pipeline 加 DISABLE_OPTIMIZATION；原 flags 不被覆盖；独立 cache 后缀 `-vega11-graphics-noopt`，仍使用原缓存上限。非目标设备保持上游行为。不要称被撤销的补丁已逐项证明无用。
+- **构建**：原 CI 保留 pinned source/patch queue、git apply --check、实际 diff/manifest/source archives、alpha entry gate；二进制检查 v11 marker。不引入依赖、环境开关、Guest ABI 修改或自动 stable 发布。
+- **验收**：先验证 v11 冷启动/暖缓存启动、登录桌面、窗口拖动与视频、无新增 Vulkan refusal/device loss；再在同设备同分辨率比较 v7 与 v11 的编译时间、帧率、GPU 内存与 `rt-attachment-loop-reads` / `rt-attachment-read-copies`。未完成前 v11 仅 alpha 候选，v7 原分支与产物保留。
+
+**Upstream handoff (not an upstream PR):** Reims issue #181 has two separable symptoms: D3D11 import related device loss and black compositor output. On Cezanne with Adrenalin 26.5.2, the v7 build works when the Vulkan pipeline creation requests DISABLE_OPTIMIZATION for all shader pipelines and uses a separate cache. v11 narrows that experiment to graphics pipelines and restores native texture/present/feedback-loop and compute paths. The two patches are independently applicable to the pinned source trees; only the runtime workaround is proposed for local distribution. Metal2Vulkan's AGENTS.md explicitly forbids identity-keyed runtime branches. Before proposing a merge there, obtain an affected optimized vs unoptimized SPIR-V/pipeline replay, identify the structural compiler trigger, report a minimal reproducer to AMD, and seek an unconditional correct and performant lowering. The current driver-ID check is a downstream workaround, not a permanent upstream design. No upstream PR is opened and no performance claim is made without measurements.
+
 - 上游问题：https://github.com/steelbrain/reims-vgpu/issues/181
+- 已验证回退版本：https://github.com/TimothyZhang023/Reims-Go/commit/dbf7c7253b8f11d7186eb780384ceb20bd7d5fca
 
 ### 1. `reims-vgpu-win32-unicode-input.patch`
 - **目标**：`steelbrain/reims-vgpu`（`crates/reims-vgpu-window`：`native/windows.rs`、`native/sdl_thread/ui.rs`）

@@ -285,10 +285,13 @@ if ($otherCtl.Count -or $otherQemu.Count -or $otherUtil.Count -or $otherMetal.Co
 }
 if ($byTarget.Contains('metal2vulkan')) {
     $exeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($qemuExe))
-    if (-not $exeText.Contains('Issue #181 v3: attachment feedback loop disabled')) {
-        throw 'Vega v3 marker missing from linked QEMU; patched Metal2Vulkan was not built.'
+    if (-not $exeText.Contains('Issue #181 v11: graphics pipeline DISABLE_OPTIMIZATION')) {
+        throw 'Vega v11 marker missing from linked QEMU; patched Metal2Vulkan was not built.'
     }
-    if (-not $exeText.Contains('Issue #181 v7: request Vulkan pipeline DISABLE_OPTIMIZATION')) { throw 'Vega v7 marker missing from linked QEMU.' }
+    if ($exeText.Contains('Issue #181 v3: attachment feedback loop disabled') -or
+        $exeText.Contains('Issue #181 v7: request Vulkan pipeline DISABLE_OPTIMIZATION')) {
+        throw 'Unexpected retired Vega v3/v7 workaround in v11 QEMU.'
+    }
     Remove-Variable exeText
 }
 

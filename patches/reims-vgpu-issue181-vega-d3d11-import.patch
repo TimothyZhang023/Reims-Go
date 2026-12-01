@@ -1,0 +1,38 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1163,6 +1163,17 @@
+         &self.facts
+     }
+ 
++    /// Whether this is a Windows host on a Vega integrated AMD GPU. The PCI IDs
++    /// are the Vega APU subset of Reims-Go's legacy AMD GPU compatibility list.
++    pub fn windows_vega_igpu(&self) -> bool {
++        cfg!(windows)
++            && self.facts.vendor_id == 0x1002
++            && matches!(
++                self.facts.device_id,
++                0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
++            )
++    }
++
+     /// The texture indices of the platform's own.
+     pub fn indices(&self) -> &OwnIndices {
+         &self.indices
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs b/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/d3d11_surface.rs
+@@ -155,6 +155,13 @@
+     device: &RtObj<RtDevice>,
+     planes: &[D3d11PlaneDesc<'_>],
+ ) -> Option<ImportedSurface<RtPlatform>> {
++    // Issue #181: external D3D11 images can hang the Windows Vega driver.
++    // Refuse the import before creating it; the existing CPU-copy path stays in use.
++    // Automatically apply the workaround only to the affected Vega APUs.
++    if device.windows_vega_igpu() {
++        refused(planes, &"Issue #181 compatibility: D3D11 import disabled");
++        return None;
++    }
+     let sel = "importD3D11Surface (a plane)";
+     let mut textures = Vec::with_capacity(planes.len());
+     let mut specs = Vec::with_capacity(planes.len());

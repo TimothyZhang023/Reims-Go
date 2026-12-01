@@ -1,0 +1,92 @@
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -272,7 +272,9 @@
+     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
+     /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
+     /// with the image in the feedback layout.
+-    pub(crate) feedback_loop: bool,
++    pub(crate) feedback_loop: bool,
++    /// Temporary Reims-Go workaround for incorrect Windows Vega graphics code generation.
++    pub(crate) graphics_compat_flags: vk::PipelineCreateFlags,
+     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
+     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
+     pub(crate) fault: Option<ash::ext::device_fault::Device>,
+@@ -544,7 +546,29 @@
+         let instance = physical.instance().clone();
+         let vk_instance = instance.vk();
+         let raw = physical.raw();
+-        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        let capabilities = physical.check().map_err(Error::BelowFloor)?;
++        // Issue #181: v7 renders on an affected Vega APU with pipeline optimization
++        // disabled. Restrict this follow-up to graphics, the proprietary Windows
++        // driver and the tested APU family. Do not change the Vulkan feature floor.
++        let graphics_compat_flags = if cfg!(windows) {
++            let mut driver = vk::PhysicalDeviceDriverProperties::default();
++            let mut properties = vk::PhysicalDeviceProperties2::default()
++                .push_next(&mut driver);
++            // SAFETY: raw belongs to this live Vulkan 1.3 instance.
++            unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
++            let gpu = properties.properties;
++            if gpu.vendor_id == 0x1002
++                && matches!(gpu.device_id, 0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7)
++                && driver.driver_id == vk::DriverId::AMD_PROPRIETARY
++            {
++                eprintln!("Issue #181 v11: graphics pipeline DISABLE_OPTIMIZATION");
++                vk::PipelineCreateFlags::DISABLE_OPTIMIZATION
++            } else {
++                vk::PipelineCreateFlags::empty()
++            }
++        } else {
++            vk::PipelineCreateFlags::empty()
++        };
+         // Under `m2v_shared_view`, a device the test gives no view of its own reads its memory
+         // types through the refused device's (docs/VALIDATION.md).
+         #[cfg(all(test, m2v_shared_view, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -725,8 +749,20 @@
+         let granularity = properties.properties.limits.buffer_image_granularity;
+         let atom = properties.properties.limits.non_coherent_atom_size;
+         let counters = Counters::new();
+-        let caches = Caches::new(
+-            options.pipeline_cache_dir.as_deref(),
++        // A graphics-only experiment must not load blobs made by v7's all-pipeline
++        // workaround or the optimized upstream path. Keep the ordinary disk cache
++        // and its bounds for this policy; all other devices keep their original path.
++        let compat_cache_dir = if graphics_compat_flags.is_empty() {
++            None
++        } else {
++            options.pipeline_cache_dir.as_ref().map(|dir| {
++                let mut name = dir.as_os_str().to_os_string();
++                name.push("-vega11-graphics-noopt");
++                PathBuf::from(name)
++            })
++        };
++        let caches = Caches::new(
++            compat_cache_dir.as_deref().or(options.pipeline_cache_dir.as_deref()),
+             (options.pipeline_cache_cap).unwrap_or(cache::DEFAULT_CAP),
+             &counters,
+         );
+@@ -859,7 +895,8 @@
+             counters,
+             ticks,
+             calibrated,
+-            feedback_loop: capabilities.feedback_loop,
++            feedback_loop: capabilities.feedback_loop,
++            graphics_compat_flags,
+             fault,
+             indirect,
+             attachment_reads: capabilities.attachment_reads,
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1530,8 +1530,8 @@
+             .depth_attachment_format(fixed.depth)
+             .stencil_attachment_format(fixed.stencil);
+         let mut info = vk::GraphicsPipelineCreateInfo::default()
+-            .flags(self.flags)
+-            .push_next(&mut rendering)
++            .flags(self.flags | core.graphics_compat_flags)
++            .push_next(&mut rendering)
+             .stages(&stages)
+             .vertex_input_state(&vertex_input)
+             .input_assembly_state(&input_assembly)
