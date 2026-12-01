@@ -75,7 +75,7 @@ jobs:
           git -C $utilRepo checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { throw 'reims-util checkout failed' }
           $short = (git -C $work rev-parse --short=7 HEAD).Trim()
-          $releaseId = "$short-vega1"
+          $releaseId = "$short-vega2"
           "short=$short" >> $env:GITHUB_OUTPUT
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
 
