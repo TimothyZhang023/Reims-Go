@@ -143,6 +143,11 @@ if ($LASTEXITCODE -ne 0 -or $actualUtil -ne $utilCommit) { throw "reims-util che
 $lock = Get-Content -Raw -LiteralPath (Join-Path $ReimsRepo 'Cargo.lock')
 if ($lock -notmatch 'metal2vulkan\?rev=([0-9a-f]{40})') { throw 'metal2vulkan rev not found in Cargo.lock' }
 $m2vCommit = $Matches[1]
+$m2vTrees = @(Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'metal2vulkan-*' | ForEach-Object { Join-Path $_.FullName $m2vCommit.Substring(0, 7) } | Where-Object { Test-Path -LiteralPath $_ })
+if ($m2vTrees.Count -ne 1) { throw "Expected one Metal2Vulkan checkout at $m2vCommit; found $($m2vTrees.Count)" }
+$m2vTree = $m2vTrees[0]
+$actualMetal = (git -C $m2vTree rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $actualMetal -ne $m2vCommit) { throw "Metal2Vulkan checkout must be at $m2vCommit" }
 
 $qemuVersionLine = (& $qemuExe --version | Select-Object -First 1).Trim()
 $utilVersionLine = (& $utilExe --version | Select-Object -First 1).Trim()
@@ -152,6 +157,7 @@ $repositories = @{
     'reims-vgpu' = $ReimsRepo
     'vendor/qemu' = $qemuRepo
     'reims-util' = $utilTree
+    'metal2vulkan' = $m2vTree
 }
 $series = @(foreach ($line in Get-Content -LiteralPath (Join-Path $patchesDir 'series.txt')) {
     $t = $line.Trim()
@@ -273,8 +279,16 @@ $otherCtl  = Get-Undeclared $ReimsRepo 'reims-vgpu'  @('--ignore-submodules=all'
 $otherQemu = Get-Undeclared $qemuRepo  'vendor/qemu' @('--untracked-files=no')
 $utilStatusArgs = if ($UtilRepo) { '--untracked-files=all' } else { '--untracked-files=no' }
 $otherUtil = Get-Undeclared $utilTree 'reims-util' @($utilStatusArgs)
-if ($otherCtl.Count -or $otherQemu.Count -or $otherUtil.Count) {
-    throw "Undeclared changes in the build trees:`n$($otherCtl + $otherQemu + $otherUtil -join "`n")"
+$otherMetal = Get-Undeclared $m2vTree 'metal2vulkan' @('--untracked-files=no')
+if ($otherCtl.Count -or $otherQemu.Count -or $otherUtil.Count -or $otherMetal.Count) {
+    throw "Undeclared changes in the build trees:`n$($otherCtl + $otherQemu + $otherUtil + $otherMetal -join "`n")"
+}
+if ($byTarget.Contains('metal2vulkan')) {
+    $exeText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($qemuExe))
+    if (-not $exeText.Contains('Issue #181 v3: attachment feedback loop disabled')) {
+        throw 'Vega v3 marker missing from linked QEMU; patched Metal2Vulkan was not built.'
+    }
+    Remove-Variable exeText
 }
 
 $bundleName = "reims-runtime-win-x64-$id"
@@ -388,8 +402,6 @@ Get-ChildItem -LiteralPath (Join-Path $qemuRepo 'subprojects') -Directory |
     Where-Object { $_.Name -ne 'packagecache' -and -not (Test-Path -LiteralPath (Join-Path $srcDir "reims-vgpu-$commit\vendor\qemu\subprojects\$($_.Name)")) } |
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $srcDir "reims-vgpu-$commit\vendor\qemu\subprojects\") -Recurse -Force }
 
-$m2vTree  = Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'metal2vulkan-*' | ForEach-Object { Join-Path $_.FullName $m2vCommit.Substring(0, 7) } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $m2vTree)  { throw "metal2vulkan source at $m2vCommit not found under $checkouts" }
 Export-GitTree $utilTree $utilCommit (Join-Path $srcDir "reims-util-$($utilCommit.Substring(0, 7))")
 Export-GitTree $m2vTree  $m2vCommit  (Join-Path $srcDir "metal2vulkan-$($m2vCommit.Substring(0, 7))")
 foreach ($extra in @(
@@ -427,6 +439,24 @@ $utilApply
 
 "@
 }
+$metalBuildSteps = if ($byTarget.Contains('metal2vulkan')) {
+    $metalApply = ($byTarget['metal2vulkan'] | ForEach-Object { "    git -C `"`$metal_checkout`" apply `"`$source_root/patches/$($_.Name)`"" }) -join "`n"
+@"
+
+Before running scripts/install-ctl.sh, return to the source archive root,
+set source_root to its absolute path, and run cargo fetch --locked from
+reims-vgpu-$commit with the pinned toolchain. Set metal_checkout to the
+Cargo git checkout of metal2vulkan at $m2vCommit (the directory under
+CARGO_HOME/git/checkouts/metal2vulkan-* named $($m2vCommit.Substring(0, 7))).
+Verify git rev-parse HEAD equals the pinned commit, then apply:
+
+$metalApply
+
+The archived metal2vulkan tree plus this patch is the corresponding source.
+Do not build with an unpatched dependency checkout.
+
+"@
+}
 Write-Utf8 "$srcDir\README.md" @"
 # Source for $bundleName
 
@@ -450,6 +480,7 @@ $((($patchSpecs | Where-Object { $_.Target -eq 'vendor/qemu' } | ForEach-Object 
 (``patch -p1`` works too.) Then build as upstream documents (``scripts/install-ctl.sh``
 in an MSYS2 CLANG64 shell). The DLLs in ``qemu/bin`` come from the MSYS2
 packages listed in ``MSYS2-PACKAGES.txt``, with links to their sources.
+$metalBuildSteps
 $utilBuildSteps
 "@
 

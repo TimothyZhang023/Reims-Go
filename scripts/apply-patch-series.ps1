@@ -23,7 +23,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReimsRepo,
     [string]$ResultFile = '',
-    [string]$UtilRepo = ''
+    [string]$UtilRepo = '',
+    [string]$MetalRepo = '',
+    [switch]$DeferMetal,
+    [switch]$OnlyMetal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +36,7 @@ $repositories = @{
     'reims-vgpu' = $ReimsRepo
     'vendor/qemu' = Join-Path $ReimsRepo 'vendor\qemu'
     'reims-util' = $UtilRepo
+    'metal2vulkan' = $MetalRepo
 }
 
 function Read-PatchSeries {
@@ -55,7 +59,13 @@ function Save-Result {
     }
 }
 
+if ($DeferMetal -and $OnlyMetal) { throw 'Select only one Metal2Vulkan patch phase.' }
 $series = @(Read-PatchSeries)
+if ($DeferMetal) { $series = @($series | Where-Object { $_.Target -ne 'metal2vulkan' }) }
+if ($OnlyMetal) { $series = @($series | Where-Object { $_.Target -eq 'metal2vulkan' }) }
+if (-not $MetalRepo -and $series.Target -contains 'metal2vulkan') {
+    throw 'Pass -MetalRepo with a Cargo checkout at the pinned Metal2Vulkan revision.'
+}
 if (-not $UtilRepo -and $series.Target -contains 'reims-util') {
     throw 'Pass -UtilRepo with a checkout at the reims-util revision pinned by reims-ctl.'
 }

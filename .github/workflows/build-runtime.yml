@@ -75,7 +75,7 @@ jobs:
           git -C $utilRepo checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { throw 'reims-util checkout failed' }
           $short = (git -C $work rev-parse --short=7 HEAD).Trim()
-          $releaseId = "$short-vega2"
+          $releaseId = "$short-vega3"
           "short=$short" >> $env:GITHUB_OUTPUT
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
 
@@ -83,7 +83,7 @@ jobs:
           # conflict without touching the patch (AGENTS.md rule 4).
           $resultFile = Join-Path $env:RUNNER_TEMP 'patches.json'
           try {
-            pwsh -NoProfile -File scripts/apply-patch-series.ps1 -ReimsRepo $work -UtilRepo $utilRepo -ResultFile $resultFile
+            pwsh -NoProfile -File scripts/apply-patch-series.ps1 -ReimsRepo $work -UtilRepo $utilRepo -DeferMetal -ResultFile $resultFile
             $ok = $LASTEXITCODE -eq 0
           } finally {
             if (Test-Path $resultFile) {
@@ -102,6 +102,40 @@ jobs:
           "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
           "XDG_DATA_HOME=$(Join-Path $env:RUNNER_TEMP 'xdg-data')" >> $env:GITHUB_ENV
           "XDG_CACHE_HOME=$(Join-Path $env:RUNNER_TEMP 'xdg-cache')" >> $env:GITHUB_ENV
+
+      - name: Fetch pinned Rust dependencies
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cd "$(cygpath -u "$UPSTREAM_DIR")"
+          export PATH="$(cygpath -u "$CARGO_HOME")/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-host x86_64-pc-windows-gnullvm
+          fi
+          toolchain="$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)-x86_64-pc-windows-gnullvm"
+          rustup toolchain install --profile minimal "$toolchain"
+          cargo +"$toolchain" fetch --locked --target x86_64-pc-windows-gnullvm
+
+      - name: Apply Metal2Vulkan Vega v3 patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = '0b0ac58eb0f69ed3b37007fbdf3b135a46f90699'
+          $checkouts = Join-Path $env:CARGO_HOME 'git\checkouts'
+          $trees = @(Get-ChildItem -LiteralPath $checkouts -Directory -Filter 'metal2vulkan-*' |
+            ForEach-Object { Join-Path $_.FullName $pin.Substring(0, 7) } |
+            Where-Object { Test-Path -LiteralPath $_ })
+          if ($trees.Count -ne 1) { throw "Expected one Metal2Vulkan checkout, found $($trees.Count)" }
+          $metal = $trees[0]
+          $head = (git -C $metal rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $head -ne $pin) { throw "Unexpected Metal2Vulkan HEAD: $head" }
+          $result = Join-Path $env:RUNNER_TEMP 'metal-patches.json'
+          pwsh -NoProfile -File scripts/apply-patch-series.ps1 -ReimsRepo $env:UPSTREAM_DIR -UtilRepo $env:REIMS_UTIL_DIR -MetalRepo $metal -OnlyMetal -ResultFile $result
+          if ($LASTEXITCODE -ne 0) { throw 'Metal2Vulkan patch failed' }
+          $r = Get-Content -Raw $result | ConvertFrom-Json
+          if ($r.applied -notcontains 'metal2vulkan-issue181-vega-feedback-loop.patch') { throw 'Vega v3 patch was not applied' }
+          $all = @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ }) + @($r.applied)
+          "APPLIED_PATCHES=$($all -join ',')" >> $env:GITHUB_ENV
 
       - name: Build upstream runtime in MSYS2 CLANG64
         shell: msys2 {0}
