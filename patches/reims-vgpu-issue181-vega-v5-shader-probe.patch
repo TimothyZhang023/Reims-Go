@@ -1,0 +1,210 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1343,7 +1343,27 @@
+     // lost device's fault is placed (`super::fault`).
+     let allocations = Arc::new(super::fault::Allocations::default());
+     options.block_mappings = Some(Arc::clone(&allocations) as Arc<dyn rt::BlockMappings>);
+-    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| dir.join(CACHE));
++    // Separate both translated shaders and the Vulkan pipeline cache from
++    // earlier builds on Windows Vega. The helper uses the same device features.
++    let vega_cache = if cfg!(windows) {
++        // SAFETY: the live instance enumerated the selected physical device.
++        let properties = unsafe { raw.get_physical_device_properties(physical.raw()) };
++        properties.vendor_id == 0x1002
++            && matches!(
++                properties.device_id,
++                0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
++            )
++    } else {
++        false
++    };
++    options.pipeline_cache_dir = crate::os::user_cache_directory().map(|dir| {
++        if vega_cache {
++            log::warn!("Issue #181 v5: isolated Vega shader cache");
++            dir.join(format!("{CACHE}-vega5"))
++        } else {
++            dir.join(CACHE)
++        }
++    });
+     options.pipeline_cache_cap = Some(SHADER_CACHE_CAPACITY);
+     let device = rt::Device::new(physical, options)?;
+     // Where it binds no several dma-bufs behind one buffer, a view more than one holds is mapped
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -3884,8 +3884,15 @@
+             .with_live(obj_id, |e| match &e.handle {
+                 ObjHandle::Texture(texture) => {
+                     let view = e.shown_view.clone().unwrap_or_default();
+-                    let over_cache = (e.over_cache || e.shape.is_some()) && !e.over_view;
+-                    Some((texture.clone_ref(), view, e.span, over_cache))
++                    let over_cache = (e.over_cache || e.shape.is_some()) && !e.over_view;
++                    if let Some(shape) = &e.shape {
++                        log::debug!(
++                            target: "reims_vgpu::graphics::vega",
++                            "present shape: IOSurface {} object {:#x} block {:#x} shape {}",
++                            iosurface_id, obj_id, shape.block, shape.reference.id()
++                        );
++                    }
++                    Some((texture.clone_ref(), view, e.span, over_cache))
+                 }
+                 _ => None,
+             })
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -528,8 +528,8 @@
+ use reims_vgpu_vulkan::core::platform::os::clock::MonoTime;
+ #[cfg(unix)]
+ use reims_vgpu_vulkan::core::platform::resource::SurfaceHandle;
+-use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor};
+-use reims_vgpu_vulkan::core::platform::types::NsRange;
++use reims_vgpu_vulkan::core::platform::resource::{Buffer as _, MemoryFor, Texture as _};
++use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, MtlOrigin, MtlSize, NsRange};
+ use reims_vgpu_vulkan::core::platform::values::{PagesPlane, TextureDesc};
+ use reims_vgpu_vulkan::core::platform::{Handle, Platform};
+ use reims_vgpu_vulkan::core::raise::{OnFault, Raise, RaiseResult, refusals};
+@@ -7734,9 +7734,35 @@
+         cb: &P::CommandBuffer,
+         written: &[(u64, shapes::ShapeRef)],
+     ) -> RaiseResult<bool> {
+-        let mut blocks: Vec<u64> = written.iter().map(|(block, _)| *block).collect();
+-        blocks.sort_unstable();
+-        blocks.dedup();
++        // Sample the image just written by the encoder, before sibling shape
++        // reconciliation, on the same command buffer. Never wait on the CPU.
++        if let Some(device) = cb.device().filter(|d| d.issue181_vega_compat()) {
++            let candidate = {
++                let state = self.lock();
++                written.iter().find_map(|(block, reference)| {
++                    let cache = state.by_block.get(block)?;
++                    let shape = cache.shapes.iter().find(|s| s.id() == reference.id())?;
++                    let image = &shape.image;
++                    if shape.key.plane != 0
++                        || !matches!(image.pixel_format(), 70 | 71 | 80 | 81)
++                        || image.width() < 512 || image.height() < 256
++                    {
++                        return None;
++                    }
++                    Some((*block, reference.id(), image.clone_ref()))
++                })
++            };
++            if let Some((block, shape, image)) = candidate {
++                static PROBES: AtomicU64 = AtomicU64::new(0);
++                let n = PROBES.fetch_add(1, Ordering::Relaxed);
++                if n < 12 || (n < 1024 && n % 32 == 0) {
++                    self.vega_probe_encoder_image(cb, &device, block, shape, image, n);
++                }
++            }
++        }
++        let mut blocks: Vec<u64> = written.iter().map(|(block, _)| *block).collect();
++        blocks.sort_unstable();
++        blocks.dedup();
+         let by_block: Vec<(u64, Vec<u64>)> = (blocks.into_iter())
+             .map(|block| {
+                 let ids = (written.iter())
+@@ -7780,9 +7806,100 @@
+         Ok(refused)
+     }
+ 
+-    /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
+-    /// the guest's messages carried out before it have ended.
+-    pub(crate) fn reset(&self) {
++    /// Bounded pixel probes for an encoder's large color shape. Five 32x32
++    /// patches cover the center and corners; the QMP probe still reads the
++    /// full presented image. No image is saved and no guest completion is faked.
++    fn vega_probe_encoder_image(
++        &self,
++        cb: &P::CommandBuffer,
++        device: &P::Device,
++        block: u64,
++        shape: u64,
++        image: P::Texture,
++        n: u64,
++    ) {
++        const SIDE: u64 = 32;
++        const ROW: u64 = 256;
++        const BYTES: u64 = SIDE * ROW;
++        const LENGTH: usize = (5 * BYTES) as usize;
++        let (w, h) = (image.width(), image.height());
++        let format = image.pixel_format();
++        let Some(stage) = device.new_scratch_buffer_of_length(OnFault::Return, LENGTH as u64, 0)
++            .ok().flatten()
++        else {
++            return;
++        };
++        let ptr = stage.contents().as_ptr::<u8>();
++        if ptr.is_null() {
++            return;
++        }
++        // SAFETY: the newly allocated Shared buffer is live and not yet
++        // submitted to the GPU. Leave a sentinel to detect a failed transfer.
++        unsafe { std::ptr::write_bytes(ptr, 0xa5, LENGTH) };
++        let Some(blit) = cb.blit_encoder(OnFault::Return).ok().flatten() else {
++            return;
++        };
++        let points = [
++            (0, 0), (w - SIDE, 0), (0, h - SIDE), (w - SIDE, h - SIDE),
++            ((w - SIDE) / 2, (h - SIDE) / 2),
++        ];
++        let mut copied = true;
++        for (i, (x, y)) in points.into_iter().enumerate() {
++            if blit.encode(OnFault::Return, BlitCmd::CopyTextureToBuffer {
++                source_texture: &image,
++                source_slice: 0,
++                source_level: 0,
++                source_origin: MtlOrigin::new(x, y, 0),
++                source_size: MtlSize::new(SIDE, SIDE, 1),
++                destination_buffer: &stage,
++                destination_offset: (i as u64) * BYTES,
++                destination_bytes_per_row: ROW,
++                destination_bytes_per_image: BYTES,
++            }).is_err() {
++                copied = false;
++                break;
++            }
++        }
++        let ended = blit.encode(OnFault::Return, BlitCmd::EndEncoding).is_ok();
++        if !copied || !ended {
++            log::warn!("Issue #181 v5 probe: encoder transfer refused for block {block:#x} shape {shape}");
++            return;
++        }
++        // The transfer is in the writer's command buffer, ordered after its
++        // encoder. Keep both allocations alive through the completion.
++        let _ = cb.add_completed_handler(OnFault::Return, Box::new(move |info| {
++            let _image = image;
++            if info.status != CommandBufferStatus::COMPLETED {
++                log::warn!("Issue #181 v5 probe: encoder CB failed for block {block:#x} shape {shape}");
++                return;
++            }
++            let ptr = stage.contents().as_ptr::<u8>();
++            if ptr.is_null() {
++                return;
++            }
++            // SAFETY: the GPU completed the transfers into this live Shared
++            // buffer, and no other command buffer writes it.
++            let data = unsafe { std::slice::from_raw_parts(ptr, LENGTH) };
++            let (mut nonblack, mut unchanged) = (0_u64, 0_u64);
++            for row in data.chunks_exact(ROW as usize) {
++                for px in row[..(SIDE * 4) as usize].chunks_exact(4) {
++                    if px == [0xa5; 4] {
++                        unchanged += 1;
++                    } else if px[0] != 0 || px[1] != 0 || px[2] != 0 {
++                        nonblack += 1;
++                    }
++                }
++            }
++            log::warn!(
++                "Issue #181 v5 probe: encoder image n={n} block={block:#x} shape={shape} {w}x{h} format={format} nonblack={nonblack} unchanged={unchanged} sampled={}",
++                5 * SIDE * SIDE
++            );
++        }));
++    }
++
++    /// The device's reset ([`SurfaceCaches::reset`]), which no command buffer is begun across:
++    /// the guest's messages carried out before it have ended.
++    pub(crate) fn reset(&self) {
+         let tell = {
+             let mut state = self.lock();
+             state.reset();

@@ -25,6 +25,7 @@
 | [`reims-vgpu-issue181-vega.patch`](reims-vgpu-issue181-vega.patch) | `reims-vgpu` | Windows Vega APU (Issue #181)：D3D11 import 拒绝后沿用 CPU-copy 回退；独立关闭 placed shape image 分配的实验性黑屏规避 | Alpha 实验补丁，待 Windows Vega 真机验证 |
 | [`reims-vgpu-issue181-vega-v2.patch`](reims-vgpu-issue181-vega-v2.patch) | `reims-vgpu` | Windows Vega v2：BGRA8 storage-first、buffer-mediated present、QMP Shared buffer 像素校验 | 实验性兼容修复，待真机验证 |
 | [`reims-vgpu-issue181-vega-v4-memory.patch`](reims-vgpu-issue181-vega-v4-memory.patch) | `reims-vgpu` (`graphics.rs`, `rt_platform/buffer.rs`) | Windows Vega v4：协商 eager IOSurface pages、可写 guest app 页使用既有同步拷贝 | 实验性，待真机验证 |
+| [`reims-vgpu-issue181-vega-v5-shader-probe.patch`](reims-vgpu-issue181-vega-v5-shader-probe.patch) | `reims-vgpu` | v5：独立 Vega shader cache、限频 encoder image 采样、present shape 关联 | 实验性，待真机验证 |
 | [`reims-ctl-win32-random-bytes.patch`](reims-ctl-win32-random-bytes.patch) | `reims-vgpu` (`crates/reims-ctl/src/vm.rs`) | 修复 Windows 下打不开 `/dev/urandom` 时回退到低熵时间戳种子的缺陷，改用标准库 `RandomState`（底层调用 `ProcessPrng`）生成 MAC/ROM 随机字节 | `git apply --check` 通过；待编入 `alpha` 验证后提 PR |
 | [`reims-ctl-virtio-discard-iothread.patch`](reims-ctl-virtio-discard-iothread.patch) | `reims-vgpu` (`crates/reims-ctl/src/qemu.rs`) | 为 VirtIO 系统盘补齐 `discard=unmap`（与 NVMe 一致透传客体 TRIM）并启用独立 `-object iothread,id=io0`，避免块完成回调与 QEMU 主循环争抢 | `git apply --check` 在 `3731afd9` 与上游 `main` 均通过；真机实测与休眠唤醒通过，暂留 `patches/` 待编入 `alpha` 验证后提 PR |
 | [`reims-ctl-qcow2-l2-cache.patch`](reims-ctl-qcow2-l2-cache.patch) | `reims-vgpu` (`crates/reims-ctl/src/qemu.rs`) | 按 `qcow2` 文件头虚拟容量与簇大小计算全覆盖所需 `l2-cache-size`（上限 32 MiB，仅大于 8 MiB 默认值时追加），避免非 Linux 宿主默认 8 MiB 上限仅覆盖 64 GiB | `git apply --check` 在 `3731afd9` 与上游 `main` 均通过；128 GiB 镜像真机实测通过，暂留 `patches/` 待编入 `alpha` 验证后提 PR |
@@ -33,7 +34,7 @@
 | [`qemu-whpx-win10-startup-ipis.patch`](qemu-whpx-win10-startup-ipis.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 在 Win10 开启 `kernel-irqchip` 且多核启动时经 `WHvRequestInterrupt` 转发 INIT/SIPI，避免 XNU 从核卡死（依赖上一项） | 8/12 核冷启动通过；客体软重启待验证，待提 PR |
 | [`qemu-whpx-nested-virt-nonfatal.patch`](qemu-whpx-nested-virt-nonfatal.patch) | `vendor/qemu` (`target/i386/whpx/whpx-all.c`) | 部分 Win11 宿主设置嵌套虚拟化属性返回 `0x80370302` 时改为警告并清零特性位，保留 `kernel-irqchip=on` 加速（依赖前两项） | 待编入 `alpha` 并在 Win11 真机验证后提 PR |
 | [`qemu-win32-coroutine-fiber-commit.patch`](qemu-win32-coroutine-fiber-commit.patch) | `vendor/qemu` (`util/coroutine-windows.c`) | 改用 `CreateFiberEx(64 KiB, 1 MiB, ...)` 将协程初始提交降至 1/16，并判空与检查 `IsThreadAFiber()`，避免高并发 I/O 时 `SwitchToFiber(NULL)` 崩溃 | `git apply --check` 通过；待编入 `alpha` 真机验证后提 PR |
-| [`metal2vulkan-issue181-vega-feedback-loop.patch`](metal2vulkan-issue181-vega-feedback-loop.patch) | `metal2vulkan` (`crates/metal2vulkan-runtime/src/floor.rs`) | Vega v3：过滤可选 attachment feedback loop 扩展，沿用既有 shadow-copy attachment reads 路径 | 实验性，待真机验证 |
+| [`metal2vulkan-issue181-vega-feedback-loop.patch`](metal2vulkan-issue181-vega-feedback-loop.patch) | `metal2vulkan` (`crates/metal2vulkan-runtime/src/floor.rs`) | Vega v3/v5：过滤 attachment feedback loop 和 subgroup uniform control flow 可选扩展，禁用原生 FP16；保留既有回退路径 | 实验性，待真机验证 |
 
 ---
 
@@ -47,6 +48,7 @@
 - **v2**：BGRA8 plane 0 优先 storage shape，保留 guest usage 和 write tracking；同格式 BGRA8 present 经 Shared buffer 双段 GPU copy；QMP 限频读回探针仅记录像素统计。真机 `1002:1638` / Adrenalin 26.5.2 的读回显示 IOSurface 与 QMP 均为 `nonblack=0 unchanged=0`，Present 持续完成。
 - **v3**：在 Metal2Vulkan floor 过滤可选 `VK_EXT_attachment_feedback_loop_layout`，保留 `attachment_reads` 并选择已有 shadow-copy 实现。尚未证明它是黑屏根因。
 - **v4**：v3（禁用 attachment feedback loop）用户反馈仍黑屏。保留 v1～v3 行为；在 Windows Vega APU 的 host/guest feature negotiation 不再提供 `SURFACE_DEFERRED` / `SURFACE_DEFERRED_CARRY`，保留 surface cache；仅 `import_known` 的可写 Guest app pages 改走上游 `Kind::Merges` 同步拷贝回退，不改变 raw scanout。自动生效、不增加环境变量。可能增加 CPU 拷贝和内存使用；尚未证实根因。
+- **v5**：继承 v4（另保留原分支与构建），Windows Vega 自动禁用可选原生 FP16 算术（采用既有 float/half 量化回退）及 subgroup uniform control flow（保留核心 subgroup 能力，可能影响分歧后 reconvergence 的语义）；独立 shader cache；对大尺寸 4-byte color shape 在 encoder 结束、reconcile 前同一 CB 中读取中心/四角各 32×32，完成回调输出 block/shape/采样像素，不读取整帧、不伪造完成；present 记录选择的对象和 shape（debug）。QMP 仍验证整幅输出。所有兼容行为自动按 PCI ID 生效，不增加环境变量。可选特性降级可能影响精度与性能，尚未验证根因。
 - **构建**：先应用 Reims/QEMU/util 补丁，再 `cargo fetch --locked`，核实 Cargo git checkout 的 Metal2Vulkan commit 后应用独立补丁；pack-runtime 校验实际 diff，归档原始源树及补丁，并检查 QEMU 内存在 v3 marker。
 - **验收**：实际 Windows Vega 主机启动至 Tahoe 桌面、有正常图像且无 `ERROR_DEVICE_LOST`；未验证前不得宣称修复成功或发布 stable。
 - 上游问题：https://github.com/steelbrain/reims-vgpu/issues/181

@@ -1,7 +1,7 @@
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1161,8 +1161,35 @@
+@@ -1161,8 +1161,49 @@
      instance: &ash::Instance,
      physical: vk::PhysicalDevice,
  ) -> Result<Capabilities, BelowFloor> {
@@ -22,6 +22,20 @@ diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runt
 +                0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
 +            );
 +        if legacy_vega {
++            // Issue #181 v5: half arithmetic has an existing float fallback.
++            // Avoid the optional subgroup control-flow mode on the same old
++            // Windows shader compiler. Do not change required Vulkan features.
++            queried.features.vulkan12.shader_float16 = vk::FALSE;
++            queried.features.subgroup_uniform_control_flow
++                .shader_subgroup_uniform_control_flow = vk::FALSE;
++            queried.extensions.retain(|name| {
++                name.as_c_str() != ash::khr::shader_subgroup_uniform_control_flow::NAME
++            });
++            static SAID_V5: std::sync::atomic::AtomicBool =
++                std::sync::atomic::AtomicBool::new(false);
++            if !SAID_V5.swap(true, std::sync::atomic::Ordering::Relaxed) {
++                eprintln!("Issue #181 v5: native FP16 and subgroup uniform control flow disabled");
++            }
 +            let before = queried.extensions.len();
 +            queried.extensions.retain(|name| {
 +                name.as_c_str() != ash::ext::attachment_feedback_loop_layout::NAME
