@@ -1,0 +1,119 @@
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -575,7 +575,21 @@
+         // SAFETY: as above.
+         let families = unsafe { vk_instance.get_physical_device_queue_family_properties(raw) };
+         // The family's second queue, where it has one, is for presenting.
+-        let count = families[family as usize].queue_count.min(2);
++        let vega_serial = if cfg!(windows) {
++            // SAFETY: the live instance enumerated the physical device.
++            let properties = unsafe { vk_instance.get_physical_device_properties(raw) };
++            properties.vendor_id == 0x1002
++                && matches!(
++                    properties.device_id,
++                    0x15dd | 0x15d8 | 0x1636 | 0x1638 | 0x164c | 0x15e7
++                )
++        } else {
++            false
++        };
++        let count = if vega_serial { 1 } else { families[family as usize].queue_count.min(2) };
++        if vega_serial {
++            eprintln!("Issue #181 v8: single graphics/present queue and conservative segment barriers");
++        }
+ 
+         let priorities = [1.0_f32; 2];
+         let queue_info = vk::DeviceQueueCreateInfo::default()
+@@ -889,7 +903,7 @@
+             claims: Mutex::new(HashMap::new()),
+             places: Places::new(),
+             filler: OnceLock::new(),
+-            recorders: Recorders::new(family),
++            recorders: Recorders::new(family, vega_serial),
+             work,
+             done,
+             reaper: Reaper::new(),
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -19,8 +19,9 @@
+ pub(crate) struct Recorder {
+     pool: vk::CommandPool,
+     buffers: Vec<vk::CommandBuffer>,
+-    used: usize,
+-    pub(crate) hazards: Hazards,
++    used: usize,
++    conservative: bool,
++    pub(crate) hazards: Hazards,
+ }
+ 
+ impl Recorder {
+@@ -42,8 +43,21 @@
+         // SAFETY: the buffer is in its initial state: allocated now or reset with its pool.
+         unsafe { device.begin_command_buffer(buffer, &begin) }
+             .map_err(Error::vulkan("vkBeginCommandBuffer"))?;
+-        self.used += 1;
+-        Ok(buffer)
++        self.used += 1;
++        if self.conservative {
++            // The previous segment normally pays its end barrier. Add an
++            // explicit full dependency at the next segment's start as well,
++            // outside rendering, on the same queue. No host-side idle wait.
++            let barriers = [vk::MemoryBarrier2::default()
++                .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++                .src_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
++                .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
++                .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)];
++            let dependency = vk::DependencyInfo::default().memory_barriers(&barriers);
++            // SAFETY: this primary command buffer has just begun recording.
++            unsafe { device.cmd_pipeline_barrier2(buffer, &dependency) };
++        }
++        Ok(buffer)
+     }
+ }
+ 
+@@ -166,18 +180,20 @@
+ }
+ 
+ /// The device's idle recorders.
+-pub(crate) struct Recorders {
+-    family: u32,
+-    idle: Mutex<Vec<Recorder>>,
+-}
+-
+-impl Recorders {
+-    pub(crate) fn new(family: u32) -> Recorders {
+-        Recorders {
+-            family,
+-            idle: Mutex::new(Vec::new()),
+-        }
+-    }
++pub(crate) struct Recorders {
++    family: u32,
++    conservative: bool,
++    idle: Mutex<Vec<Recorder>>,
++}
++
++impl Recorders {
++    pub(crate) fn new(family: u32, conservative: bool) -> Recorders {
++        Recorders {
++            family,
++            conservative,
++            idle: Mutex::new(Vec::new()),
++        }
++    }
+ 
+     /// An idle recorder, or a new one.
+     pub(crate) fn take(&self, device: &ash::Device) -> Result<Recorder, Error> {
+@@ -193,8 +209,9 @@
+         Ok(Recorder {
+             pool,
+             buffers: Vec::new(),
+-            used: 0,
+-            hazards: Hazards::default(),
++            used: 0,
++            conservative: self.conservative,
++            hazards: Hazards::default(),
+         })
+     }
+ 

@@ -288,6 +288,7 @@ if ($byTarget.Contains('metal2vulkan')) {
     if (-not $exeText.Contains('Issue #181 v3: attachment feedback loop disabled')) {
         throw 'Vega v3 marker missing from linked QEMU; patched Metal2Vulkan was not built.'
     }
+    if (-not $exeText.Contains('Issue #181 v8: single graphics/present queue')) { throw 'Vega v8 marker missing from linked QEMU.' }
     Remove-Variable exeText
 }
 

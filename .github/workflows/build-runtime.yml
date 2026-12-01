@@ -5,7 +5,7 @@ name: Build Portable Runtime (Alpha)
 on:
   push:
     branches:
-      - fix/vega-issue181
+      - fix/vega-issue181-v8
   workflow_dispatch:
 
 permissions:
@@ -75,7 +75,7 @@ jobs:
           git -C $utilRepo checkout -q --detach FETCH_HEAD
           if ($LASTEXITCODE) { throw 'reims-util checkout failed' }
           $short = (git -C $work rev-parse --short=7 HEAD).Trim()
-          $releaseId = "$short-vega3"
+          $releaseId = "$short-vega8"
           "short=$short" >> $env:GITHUB_OUTPUT
           "release_id=$releaseId" >> $env:GITHUB_OUTPUT
 
@@ -134,6 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Metal2Vulkan patch failed' }
           $r = Get-Content -Raw $result | ConvertFrom-Json
           if ($r.applied -notcontains 'metal2vulkan-issue181-vega-feedback-loop.patch') { throw 'Vega v3 patch was not applied' }
+          if ($r.applied -notcontains 'metal2vulkan-issue181-vega-v8.patch') { throw 'Vega v8 patch was not applied' }
           $all = @($env:APPLIED_PATCHES -split ',' | Where-Object { $_ }) + @($r.applied)
           "APPLIED_PATCHES=$($all -join ',')" >> $env:GITHUB_ENV
 

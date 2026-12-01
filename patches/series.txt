@@ -16,4 +16,6 @@ vendor/qemu qemu-whpx-win10-compat.patch
 vendor/qemu qemu-whpx-win10-startup-ipis.patch
 vendor/qemu qemu-whpx-nested-virt-nonfatal.patch
 vendor/qemu qemu-win32-coroutine-fiber-commit.patch
+reims-vgpu  reims-vgpu-issue181-vega-v8-cache.patch
 metal2vulkan metal2vulkan-issue181-vega-feedback-loop.patch
+metal2vulkan metal2vulkan-issue181-vega-v8.patch
